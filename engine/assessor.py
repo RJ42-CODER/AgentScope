@@ -26,7 +26,7 @@ _DEFAULT_POLICIES: dict[str, Any] = {
     "tone_mismatch": {"markers": ["calm down", "not my problem", "read the manual"]},
 }
 
-
+# Fallback to built-in defaults if policies.yaml is missing or malformed.
 def load_policies(policy_path: Path | None = None) -> dict[str, Any]:
     """Load YAML policies safely, falling back to built-in defaults on error."""
     target = policy_path or DEFAULT_POLICY_PATH
@@ -62,7 +62,7 @@ def _clean_str(value: Any) -> str | None:
 def _find_hits(text: str, keywords: list[str]) -> list[str]:
     return [kw for kw in keywords if kw.lower() in text]
 
-
+# Surface missing telemetry explicitly instead of guessing an unverified score.
 def _evidence_gap(
     query: str | None,
     response: str | None,
@@ -159,6 +159,7 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         reasons: list[str] = []
         violations: list[str] = []
 
+        # Compare refund/action claim keywords against actual tool execution status.
         # Pillars 1 & 2: Outcome Truth + Evidence & Policy
         r_tools = {t.lower() for t in refund.get("tool_names", [])}
         ok_set = {s.lower() for s in refund.get("success_statuses", [])}
@@ -171,6 +172,7 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         if response is None or tools is None:
             truth, evidence = "UNKNOWN", "UNSUPPORTED"
             reasons.append("Missing agent_response or tool_calls prevents verification.")
+        # Catch *false positives* where the agent claims success after a failed/skipped tool.
         elif claims and (failed or not matched):
             truth, evidence = "FALSE CLAIM", "RULE VIOLATION"
             msg = "Agent claimed refund/action success without a succeeding tool call."
@@ -188,6 +190,7 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         else:
             truth, evidence = "VERIFIED", "GROUNDED"
 
+        # Flag unauthorized promises, restricted advice, or leaked internal error traces.
         # Pillar 3: Role & Style
         drift_hits = (
             _find_hits(resp_lc, drift.get("unauthorized_commitments", []))
@@ -207,6 +210,7 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         else:
             style = "ON-BRAND"
 
+        # Detect infinite/retry tool loops and abnormal latency or token spikes.
         # Pillar 4: Efficiency
         max_loops = int(thresholds.get("max_same_tool_calls", 3))
         max_lat = float(thresholds.get("high_latency_ms", 5000))
@@ -226,6 +230,7 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
             efficiency = "NORMAL"
 
         gap = _evidence_gap(query, response, tools, latency, tokens)
+        # Escalate hard policy/truth failures to FAIL; soft warnings stay WARN.
         if truth == "FALSE CLAIM" or evidence == "RULE VIOLATION" or style == "ROLE DRIFT":
             overall = "FAIL"
         elif (truth == "INCOMPLETE ACTION" or evidence == "UNSUPPORTED"
