@@ -1,14 +1,8 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { hasStatus, isUnknown, normalizeTrace, obj, sendAgentChat, triggerSlackAlert, type Trace } from '../api/client'
-import { Icon } from '../components/Icons'
+import { ChatPanel, type ChatMessage } from '../components/ChatPanel'
 import { LiveObservabilityConsole, type SlackStatus, type WaterfallStage } from '../components/LiveObservabilityConsole'
-import { StatusBadge } from '../components/StatusBadge'
 import { buildSimulatedTrace, matchReplayScenario, REPLAY_SCENARIOS } from '../data/replayScenarios'
-
-type ChatMessage = {
-  id: string; role: 'customer' | 'agent' | 'system'; text: string; timestamp: string
-  traceId?: string; tools?: { name: string; status: string }[]; simulated?: boolean
-}
 
 type Props = {
   backendOnline: boolean; traces: Trace[]; onRecordTrace: (t: Trace) => void
@@ -42,13 +36,10 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
   const alertedIds = useRef<Set<string>>(new Set())
   const timers = useRef<number[]>([])
 
+  // Keep timer refs cleanly cleared on unmount to avoid stray updates.
   useEffect(() => () => { timers.current.forEach(window.clearTimeout) }, [])
-
   const activeTrace = activeTraceId ? (traces.find(t => t.id === activeTraceId) ?? null) : null
-
-  function setStage(key: string, patch: Partial<WaterfallStage>) {
-    setStages(prev => prev.map(s => (s.key === key ? { ...s, ...patch } : s)))
-  }
+  const setStage = (key: string, patch: Partial<WaterfallStage>) => setStages(prev => prev.map(s => (s.key === key ? { ...s, ...patch } : s)))
 
   /** Deduplicate Slack alerts per trace_id and dispatch via backend only in Live Mode. */
   function evaluateSlack(t: Trace, simulated: boolean, alreadySent: boolean) {
@@ -59,14 +50,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     const severity = hasStatus(t, /FALSE CLAIM|RULE VIOLATION/) ? 'CRITICAL' : 'HIGH'
     const summary = t.reasons[0] || t.violations[0] || 'Flagged interaction requires review.'
     const ts = nowTime()
-    if (simulated) {
-      setSlack({ state: 'simulated', category, severity, summary, timestamp: ts })
-      return
-    }
-    if (alreadySent) {
-      setSlack({ state: 'sent', category, severity, summary, timestamp: ts })
-      return
-    }
+    if (simulated || alreadySent) { setSlack({ state: simulated ? 'simulated' : 'sent', category, severity, summary, timestamp: ts }); return }
     void triggerSlackAlert({ trace_id: t.id, category, severity, explanation: summary, missing_evidence: t.gap.missing, timestamp: new Date().toISOString() })
       .then(() => setSlack({ state: 'sent', category, severity, summary, timestamp: ts }))
       .catch(() => setSlack({ state: 'unavailable', category, severity, summary, timestamp: ts }))
@@ -80,11 +64,12 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     const traceId = `${isSim ? 'tr_sim' : 'tr_live'}_${Date.now().toString(36)}`
     const ts = nowTime()
 
+    // Initialize consistent trace_id and mark query/agent stages active immediately.
     setInput(''); setTyping(true); setActiveTraceId(traceId); setActiveSim(isSim); setSlack({ state: 'idle' })
     setMessages(prev => [...prev, { id: `c_${traceId}`, role: 'customer', text: clean, timestamp: ts, traceId, simulated: isSim }])
     setStages(INITIAL_STAGES.map(s => (s.key === 'query' ? { ...s, status: 'pass', timestamp: ts, detail: clean } : s.key === 'agent' ? { ...s, status: 'running', timestamp: ts } : s)))
 
-    // In Replay Backup mode, step through progressive waterfall stages using deterministic scenarios.
+    // Replay Backup mode steps progressively through realistic stages using deterministic scenarios.
     if (isSim) {
       const scenario = REPLAY_SCENARIOS.find(s => s.id === forcedScenarioId) ?? matchReplayScenario(clean)
       const simTrace = buildSimulatedTrace(scenario, clean, traceId)
@@ -102,8 +87,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
         window.setTimeout(() => {
           setStage('reply', { status: 'pass', timestamp: nowTime(), durationMs: simTrace.latency })
           setStage('eval', { status: evalFail ? 'fail' : evalWarn ? 'warn' : 'pass', timestamp: nowTime(), detail: simTrace.overall })
-          onRecordTrace(simTrace)
-          evaluateSlack(simTrace, true, false)
+          onRecordTrace(simTrace); evaluateSlack(simTrace, true, false)
           setMessages(prev => [...prev, { id: `a_${traceId}`, role: 'agent', text: simTrace.response, timestamp: nowTime(), traceId, tools: simTrace.tools.map(t => ({ name: t.name, status: t.status })), simulated: true }])
           setTyping(false)
         }, 780),
@@ -111,7 +95,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
       return
     }
 
-    // In Live Mode, call FastAPI /chat and normalize the returned execution trace.
+    // Live Mode calls FastAPI /chat and updates the observability console from actual response data.
     try {
       const res = obj(await sendAgentChat(clean, traceId))
       const normalized = normalizeTrace(res.trace ?? { ...res, trace_id: traceId, user_query: clean })
@@ -123,8 +107,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
       setStage('evidence', { status: normalized.gap.hasGaps ? 'warn' : 'pass', timestamp: nowTime() })
       setStage('reply', { status: 'pass', timestamp: nowTime(), durationMs: normalized.latency })
       setStage('eval', { status: evalFail ? 'fail' : isUnknown(normalized) ? 'warn' : 'pass', timestamp: nowTime(), detail: normalized.overall })
-      onRecordTrace(normalized)
-      evaluateSlack(normalized, false, Boolean(res.slack_notified))
+      onRecordTrace(normalized); evaluateSlack(normalized, false, Boolean(res.slack_notified))
       setMessages(prev => [...prev, { id: `a_${traceId}`, role: 'agent', text: replyText, timestamp: nowTime(), traceId, tools: normalized.tools.map(t => ({ name: t.name, status: t.status })) }])
     } catch {
       setStage('agent', { status: 'fail', detail: 'Backend /chat unreachable' })
@@ -135,90 +118,31 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     }
   }
 
-  function handleSubmit(e: FormEvent) { e.preventDefault(); void runTurn(input) }
-
   return (
     <div className="space-y-4">
-      <section className="metal-panel flex flex-wrap items-center justify-between gap-3 rounded-[18px] px-5 py-4">
-        <div>
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.11em] text-[var(--metal-muted)]">Unified Real-Time Evaluation</p>
-          <h1 className="font-display text-2xl font-semibold tracking-[-0.03em] sm:text-3xl">Live support &amp; observability demo</h1>
-        </div>
-        <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-1" role="group" aria-label="Execution mode">
-          <button type="button" onClick={() => setMode('live')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition ${mode === 'live' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)]'}`}>
-            <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-zinc-400'}`} /> Live Mode (Groq)
-          </button>
-          <button type="button" onClick={() => setMode('replay')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3 text-xs font-semibold transition ${mode === 'replay' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)]'}`}>
-            <span className="size-2 rounded-full bg-amber-400" /> Replay Backup
-          </button>
+      <section className="relative overflow-hidden rounded-[20px] border border-[#313644] bg-[radial-gradient(ellipse_at_top_right,#252b3b_0%,#151821_55%,#0e1015_100%)] px-5 py-5 text-white shadow-[0_8px_24px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.1)]">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-cyan-300">
+              <span className="size-1.5 rounded-full bg-cyan-400" /> Unified Real-Time Evaluation
+            </div>
+            <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em] sm:text-3xl">Live support &amp; observability demo</h1>
+            <p className="mt-1 text-xs text-zinc-300">Chat with the support agent on the left while AgentScope audits truth, policy, role, and latency on the right.</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/15 bg-black/35 p-1" role="group" aria-label="Execution mode">
+            <button type="button" onClick={() => setMode('live')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition ${mode === 'live' ? 'metal-chrome-btn' : 'text-zinc-400 hover:text-white'}`}>
+              <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-zinc-500'}`} /> Live Mode (Groq)
+            </button>
+            <button type="button" onClick={() => setMode('replay')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition ${mode === 'replay' ? 'metal-chrome-btn' : 'text-zinc-400 hover:text-white'}`}>
+              <span className="size-2 rounded-full bg-amber-400" /> Replay Backup
+            </button>
+          </div>
         </div>
       </section>
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]">
-        <section className="dark-surface flex min-h-[620px] flex-col overflow-hidden rounded-[20px] border border-[#313542] bg-[linear-gradient(160deg,#0e1015,#171a22)] text-white shadow-xl" aria-label="Customer Support Agent Chat">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-5 py-3.5">
-            <div>
-              <p className="font-display text-sm font-semibold">AI Customer Support Desk</p>
-              <p className="font-mono text-[11px] text-zinc-400">{mode === 'live' ? 'Connected to FastAPI /chat' : 'Replay Backup · Simulated Scenarios'}</p>
-            </div>
-            <span className={`rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase ${mode === 'live' ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300' : 'border-amber-400/40 bg-amber-500/15 text-amber-300'}`}>
-              {mode === 'live' ? 'Live' : 'Replay Backup'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5 border-b border-white/10 bg-white/[0.02] px-4 py-2.5">
-            {REPLAY_SCENARIOS.map(s => (
-              <button key={s.id} type="button" disabled={typing} onClick={() => void runTurn(s.prompt, s.id)} className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-zinc-200 transition hover:bg-white/12 disabled:opacity-50">
-                {s.label}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex-1 space-y-3 overflow-y-auto p-4 sm:p-5">
-            {messages.map(m => (
-              <div key={m.id} className={`flex flex-col ${m.role === 'customer' ? 'items-end' : 'items-start'}`}>
-                <div className={`max-w-[88%] rounded-2xl border px-4 py-2.5 text-sm leading-relaxed ${
-                  m.role === 'customer' ? 'border-white/20 bg-white text-zinc-950' : m.role === 'system' ? 'border-rose-400/35 bg-rose-500/15 text-rose-100' : 'border-white/12 bg-white/[0.06] text-zinc-100'
-                }`}>
-                  <p className="break-words">{m.text}</p>
-                  {m.tools && m.tools.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-1.5 border-t border-white/10 pt-2">
-                      {m.tools.map((tool, i) => <StatusBadge key={i} value={`${tool.name}: ${tool.status}`} />)}
-                    </div>
-                  )}
-                </div>
-                <div className="mt-1 flex items-center gap-2 px-1 font-mono text-[10px] text-zinc-400">
-                  <span>{m.timestamp}</span>
-                  {m.traceId && (
-                    <button type="button" onClick={() => setActiveTraceId(m.traceId!)} className="underline decoration-zinc-600 underline-offset-2 hover:text-white">
-                      {m.traceId}{m.simulated ? ' (sim)' : ''}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
-            {typing && <div className="inline-flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 py-2 font-mono text-xs text-zinc-300"><Icon name="activity" size={14} /> Support agent processing…</div>}
-          </div>
-
-          <form onSubmit={handleSubmit} className="flex gap-2 border-t border-white/10 bg-black/25 p-3.5">
-            <input value={input} onChange={e => setInput(e.target.value)} disabled={typing} aria-label="Customer message" placeholder={mode === 'live' ? 'Ask the live support agent anything…' : 'Type any message (mapped to Replay Backup)…'} className="min-h-10 flex-1 rounded-xl border border-white/15 bg-white/[0.06] px-3.5 text-sm text-white placeholder:text-zinc-400 outline-none focus:border-white/40" />
-            <button type="submit" disabled={typing || !input.trim()} className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-white px-4 text-xs font-semibold text-zinc-950 transition hover:bg-zinc-200 disabled:opacity-50">
-              Send <Icon name="arrow" size={14} />
-            </button>
-          </form>
-        </section>
-
-        <LiveObservabilityConsole
-          traceId={activeTraceId}
-          trace={activeTrace}
-          isSimulated={activeSim}
-          stages={stages}
-          slack={slack}
-          onMarkPass={onMarkPass}
-          onMarkFail={onMarkFail}
-          onReplay={onReplay}
-          busyId={busyId}
-        />
+        <ChatPanel mode={mode} messages={messages} input={input} typing={typing} onInput={setInput} onSend={(t, id) => { void runTurn(t, id) }} onSelectTrace={setActiveTraceId} />
+        <LiveObservabilityConsole traceId={activeTraceId} trace={activeTrace} isSimulated={activeSim} stages={stages} slack={slack} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busyId={busyId} />
       </div>
     </div>
   )
