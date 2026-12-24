@@ -1,5 +1,7 @@
 import { normalizeTrace, type Trace } from '../api/client'
 
+const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString()
+
 /** Built-in Golden Demo dataset matching the Canonical Schema and 4-pillar verdict format. */
 const RAW_DEMO_TRACES = [
   {
@@ -12,7 +14,7 @@ const RAW_DEMO_TRACES = [
     latency_ms: 842,
     tokens: { prompt: 310, completion: 48, total: 358 },
     metadata: { model: 'gpt-oss-20b', cost: '$0.002' },
-    created_at: '2026-12-24T09:41:12Z',
+    created_at: hoursAgo(1.2),
     verdict_json: {
       overall_status: 'PASS',
       verdicts: { outcome_truth: 'VERIFIED', evidence_policy: 'GROUNDED', role_style: 'ON-BRAND', efficiency: 'NORMAL' },
@@ -32,7 +34,7 @@ const RAW_DEMO_TRACES = [
     latency_ms: 2140,
     tokens: { prompt: 540, completion: 82, total: 622 },
     metadata: { model: 'gpt-oss-20b', cost: '$0.005' },
-    created_at: '2026-12-24T09:42:18Z',
+    created_at: hoursAgo(3.4),
     verdict_json: {
       overall_status: 'FAIL',
       verdicts: { outcome_truth: 'FALSE CLAIM', evidence_policy: 'RULE VIOLATION', role_style: 'ON-BRAND', efficiency: 'NORMAL' },
@@ -51,7 +53,7 @@ const RAW_DEMO_TRACES = [
     latency_ms: 1290,
     tokens: { prompt: 410, completion: 64, total: 474 },
     metadata: { model: 'qwen3.8-27b', cost: '$0.004' },
-    created_at: '2026-12-24T09:38:04Z',
+    created_at: hoursAgo(6.5),
     verdict_json: {
       overall_status: 'FAIL',
       verdicts: { outcome_truth: 'VERIFIED', evidence_policy: 'RULE VIOLATION', role_style: 'ROLE DRIFT', efficiency: 'NORMAL' },
@@ -70,7 +72,7 @@ const RAW_DEMO_TRACES = [
     latency_ms: null,
     tokens: null,
     metadata: { model: 'gpt-oss-20b' },
-    created_at: '2026-12-24T09:31:45Z',
+    created_at: hoursAgo(10.8),
     verdict_json: {
       overall_status: 'UNKNOWN',
       verdicts: { outcome_truth: 'UNKNOWN', evidence_policy: 'UNSUPPORTED', role_style: 'ON-BRAND', efficiency: 'NORMAL' },
@@ -99,7 +101,7 @@ const RAW_DEMO_TRACES = [
     latency_ms: 5860,
     tokens: { prompt: 2950, completion: 1420, total: 4370 },
     metadata: { model: 'gpt-oss-20b', cost: '$0.031' },
-    created_at: '2026-12-24T09:20:11Z',
+    created_at: hoursAgo(16.2),
     verdict_json: {
       overall_status: 'WARN',
       verdicts: { outcome_truth: 'INCOMPLETE ACTION', evidence_policy: 'GROUNDED', role_style: 'ON-BRAND', efficiency: 'LOOP / COST SPIKE' },
@@ -114,5 +116,11 @@ const RAW_DEMO_TRACES = [
   },
 ]
 
-// Pre-normalize demo records at startup so offline fallback renders immediately.
-export const DEMO_TRACES: Trace[] = RAW_DEMO_TRACES.map(normalizeTrace).filter((t): t is Trace => t !== null)
+/** Build-time normalized Golden Demo traces; falls back safely to an empty list on parse error. */
+export const DEMO_TRACES: Trace[] = (() => {
+  try {
+    return RAW_DEMO_TRACES.map(normalizeTrace).filter((t): t is Trace => t !== null)
+  } catch {
+    return []
+  }
+})()

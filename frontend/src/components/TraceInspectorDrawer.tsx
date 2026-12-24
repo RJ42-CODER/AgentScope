@@ -14,7 +14,12 @@ type Props = {
 export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, onReplay, busy, feedback }: Props) {
   const [tab, setTab] = useState<'waterfall' | 'diff' | 'raw'>('waterfall')
   const dialogRef = useRef<HTMLDialogElement>(null)
-  useEffect(() => { const d = dialogRef.current; d?.showModal(); return () => d?.close() }, [])
+  // Guard native <dialog> showModal/close against environments with partial dialog support.
+  useEffect(() => {
+    const d = dialogRef.current
+    try { d?.showModal() } catch { /* Already open or unsupported */ }
+    return () => { try { d?.close() } catch { /* Ignore close cleanup */ } }
+  }, [])
 
   // Compute safe total span so waterfall bars scale cleanly even when latency is omitted.
   const totalMs = Math.max(trace.latency ?? trace.tools.reduce((s, t) => s + (t.latencyMs ?? 300), 400), 500)
@@ -87,6 +92,7 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
           ))}
         </div>
 
+        {/* Progressive horizontal execution waterfall spans across query, tools, and reply */}
         {tab === 'waterfall' && (
           <section className="space-y-4">
             <div className="metal-panel rounded-xl p-4">
@@ -140,8 +146,10 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
           </section>
         )}
 
+        {/* Side-by-side tool truth vs. agent claim comparison */}
         {tab === 'diff' && <TruthClaimDiffCard trace={trace} />}
 
+        {/* Full raw JSON payload for auditability (escaped automatically by JSX) */}
         {tab === 'raw' && (
           <pre className="metal-panel max-h-[60vh] overflow-auto rounded-xl p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
             {asText(trace.raw)}

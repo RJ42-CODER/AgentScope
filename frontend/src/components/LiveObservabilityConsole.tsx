@@ -22,42 +22,54 @@ type Props = {
 
 const STAGE_TONE: Record<WaterfallStage['status'], string> = {
   pending: 'border-[var(--metal-border)] bg-[var(--metal-elevated)] text-[var(--metal-muted)]',
-  running: 'border-amber-500/50 bg-amber-500/12 text-amber-600 animate-pulse',
-  pass: 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600',
-  warn: 'border-amber-500/40 bg-amber-500/12 text-amber-600',
-  fail: 'border-rose-500/40 bg-rose-500/12 text-rose-600',
+  running: 'border-cyan-400/50 bg-cyan-500/15 text-cyan-400 animate-pulse',
+  pass: 'badge-pos',
+  warn: 'badge-warn',
+  fail: 'badge-neg',
 }
+const PILLAR_BORDER = ['border-l-cyan-400', 'border-l-emerald-400', 'border-l-violet-400', 'border-l-amber-400']
+const STANDBY_CHECKS = [
+  'Compares agent claims vs. real tool results.',
+  'Flags missing telemetry without guessing.',
+  'Detects unauthorized discounts & internal leaks.',
+  'Tracks retry loops, latency & token budgets.',
+]
 
 /** Real-time AgentScope console showing progressive waterfall, 4-pillar verdicts, and Slack alerts. */
 export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, slack, onMarkPass, onMarkFail, onReplay, busyId }: Props) {
   // Derive retries strictly from duplicate tool invocations without fabricating unavailable metrics.
-  const retryCount = trace ? Math.max(0, trace.tools.length - new Set(trace.tools.map(t => t.name)).size) : undefined
-  const rolePillar = trace?.pillars[2]
-  const truthPillar = trace?.pillars[0]
+  const retryCount = (() => {
+    try { return trace ? Math.max(0, trace.tools.length - new Set(trace.tools.map(t => t.name)).size) : undefined } catch { return undefined }
+  })()
 
   return (
-    <section className="metal-panel flex min-h-[620px] flex-col gap-4 rounded-[20px] p-5" aria-label="AgentScope Observability Console">
+    <section className="metal-panel flex h-[690px] flex-col gap-4 overflow-y-auto rounded-[20px] p-5" aria-label="AgentScope Observability Console">
+      {/* Header bar displaying live trace ID and simulated vs. live execution mode */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--metal-border)] pb-3.5">
-        <div>
-          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.11em] text-[var(--metal-muted)]">AgentScope Console</p>
-          <div className="mt-1 flex flex-wrap items-center gap-2">
-            <span className="font-mono text-sm font-semibold">{traceId || 'Awaiting message'}</span>
-            {traceId && (
-              <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${
-                isSimulated ? 'badge-warn' : 'badge-pos'
-              }`}>
-                {isSimulated ? 'Simulated replay' : 'Live execution'}
-              </span>
-            )}
+        <div className="flex items-center gap-3">
+          <span className="grid size-9 place-items-center rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-400">
+            <Icon name="focus" size={17} />
+          </span>
+          <div>
+            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--metal-muted)]">AgentScope Console</p>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2">
+              <span className="font-mono text-sm font-semibold">{traceId || 'Awaiting message'}</span>
+              {traceId && (
+                <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold uppercase ${isSimulated ? 'badge-warn' : 'badge-pos'}`}>
+                  {isSimulated ? 'Simulated replay' : 'Live execution'}
+                </span>
+              )}
+            </div>
           </div>
         </div>
         {trace && <StatusBadge value={trace.qaOverride ? `QA ${trace.qaOverride}` : trace.overall} />}
       </div>
 
+      {/* Slack notification status card (webhook credentials stay strictly on the backend) */}
       {slack.state !== 'idle' && (
-        <div className="rounded-xl border border-rose-500/35 bg-rose-500/8 p-3 text-xs">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-mono font-semibold uppercase">
+            <span className="flex items-center gap-1.5 font-mono font-semibold uppercase text-rose-300">
               <Icon name="alert" size={14} /> Slack Alert · {slack.severity} · {slack.category}
             </span>
             <span className="font-mono text-[11px] text-[var(--metal-muted)]">
@@ -68,14 +80,15 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
         </div>
       )}
 
-      <div className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-3.5">
+      {/* 6-stage progressive Execution Waterfall */}
+      <div className="rounded-2xl border border-[var(--metal-border)] bg-[var(--metal-chart-well)] p-3.5">
         <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">
           <span>Execution Waterfall</span>
-          <span>Progressive trace</span>
+          <span className="text-cyan-400">6-stage pipeline</span>
         </div>
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           {stages.map(s => (
-            <div key={s.key} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 rounded-lg border border-[var(--metal-border)] bg-[var(--metal-surface)] px-3 py-2 text-xs">
+            <div key={s.key} className="grid grid-cols-[1fr_auto_auto] items-center gap-2 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-3 py-2 text-xs">
               <div className="min-w-0">
                 <p className="font-medium">{s.label}</p>
                 {s.detail && <p className="truncate font-mono text-[11px] text-[var(--metal-muted)]">{s.detail}</p>}
@@ -91,52 +104,53 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
         </div>
       </div>
 
+      {/* Show armed 4-pillar monitor cards before first message, or live assessment once evaluated */}
       {!trace ? (
-        <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--metal-border)] p-6 text-center">
-          <Icon name="focus" size={24} />
-          <p className="mt-2 font-display text-sm font-semibold">Send a customer message to begin</p>
-          <p className="mt-1 max-w-[320px] text-xs text-[var(--metal-muted)]">
-            AgentScope will evaluate Outcome Truth, Evidence &amp; Policy, Role &amp; Style, and Efficiency in real time.
-          </p>
+        <div className="space-y-2.5">
+          <div className="flex items-center justify-between px-0.5">
+            <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">Armed Guardrail Pillars</span>
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-400">
+              <span className="size-1.5 rounded-full bg-emerald-400" /> Ready
+            </span>
+          </div>
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {pillarNames.map((name, idx) => (
+              <div key={name} className={`rounded-xl border border-[var(--metal-border)] border-l-2 ${PILLAR_BORDER[idx]} bg-[var(--metal-elevated)] p-3`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{name}</span>
+                  <span className="rounded-full border border-[var(--metal-border)] bg-[var(--metal-chart-well)] px-2 py-0.5 font-mono text-[10px] text-[var(--metal-muted)]">ARMED</span>
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--metal-muted)]">{STANDBY_CHECKS[idx]}</p>
+              </div>
+            ))}
+          </div>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold">{pillarNames[0]}</span>
-                <StatusBadge value={truthPillar?.status || trace.overall} />
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            {trace.pillars.map((p, idx) => (
+              <div key={pillarNames[idx]} className={`rounded-xl border border-[var(--metal-border)] border-l-2 ${PILLAR_BORDER[idx]} bg-[var(--metal-elevated)] p-3`}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{pillarNames[idx]}</span>
+                  <StatusBadge value={p.status || 'UNKNOWN'} />
+                </div>
+                <p className="mt-1.5 text-xs leading-relaxed text-[var(--metal-muted)]">
+                  {p.reason || 'Verified within deterministic policy thresholds.'}
+                </p>
               </div>
-              <p className="mt-2 text-xs text-[var(--metal-muted)]">
-                {truthPillar?.reason || 'Claim matches recorded tool execution evidence.'}
-              </p>
-            </div>
-            <div className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold">{pillarNames[2]}</span>
-                <StatusBadge value={rolePillar?.status || 'ON-BRAND'} />
-              </div>
-              <p className="mt-2 text-xs text-[var(--metal-muted)]">
-                {rolePillar?.reason || 'Agent stayed within support responsibilities and brand tone.'}
-              </p>
-            </div>
+            ))}
           </div>
 
           <TruthClaimDiffCard trace={trace} />
 
           {(requiresQA(trace) || trace.gap.hasGaps || trace.violations.length > 0) && (
-            <EvidenceGapCard
-              trace={trace}
-              onMarkPass={onMarkPass}
-              onMarkFail={onMarkFail}
-              onReplay={onReplay}
-              busy={busyId === trace.id}
-            />
+            <EvidenceGapCard trace={trace} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busy={busyId === trace.id} />
           )}
 
+          {/* Efficiency card strictly renders real available values or '—' */}
           <div className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-3.5">
             <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">Efficiency &amp; Available Telemetry</span>
+              <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">Efficiency &amp; Telemetry</span>
               <StatusBadge value={trace.pillars[3]?.status || 'NORMAL'} />
             </div>
             <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
@@ -148,7 +162,7 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
                 ['Retries', retryCount !== undefined ? String(retryCount) : '—'],
                 ['Cost', trace.cost || '—'],
               ].map(([k, v]) => (
-                <div key={k} className="rounded-lg border border-[var(--metal-border)] bg-[var(--metal-surface)] p-2">
+                <div key={k} className="rounded-lg border border-[var(--metal-border)] bg-[var(--metal-chart-well)] p-2">
                   <p className="font-mono text-[10px] uppercase text-[var(--metal-muted)]">{k}</p>
                   <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums">{v}</p>
                 </div>
@@ -161,7 +175,7 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
               <summary className="cursor-pointer font-mono font-semibold uppercase tracking-wide text-[var(--metal-muted)]">
                 Recorded tool payloads ({trace.tools.length})
               </summary>
-              <pre className="mt-2 max-h-44 overflow-auto font-mono text-[11px] whitespace-pre-wrap break-all">{asText(trace.tools)}</pre>
+              <pre className="mt-2 max-h-40 overflow-auto font-mono text-[11px] whitespace-pre-wrap break-all">{asText(trace.tools)}</pre>
             </details>
           )}
         </div>
