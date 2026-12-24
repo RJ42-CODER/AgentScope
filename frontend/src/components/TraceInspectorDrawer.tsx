@@ -73,6 +73,18 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
           ))}
         </section>
 
+        {/* Shared list preserves every backend reason verbatim without guessing order */}
+        {trace.reasons.length > 0 && (
+          <section className="metal-panel rounded-xl p-3.5" aria-label="Assessment reasons">
+            <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">
+              Assessment Reasons ({trace.reasons.length})
+            </p>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs leading-relaxed">
+              {trace.reasons.map((r, i) => <li key={i} className="break-words">{r}</li>)}
+            </ul>
+          </section>
+        )}
+
         {(requiresQA(trace) || trace.gap.hasGaps || busy || feedback) && (
           <EvidenceGapCard trace={trace} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busy={busy} feedback={feedback} />
         )}

@@ -19,9 +19,14 @@ const FILTER_TESTS: Record<TraceFilter, (t: Trace) => boolean> = {
   Unknown: isUnknown,
 }
 
-/** Read saved theme safely in restricted storage contexts, defaulting to obsidian metallic. */
+/** Read saved theme safely; defaults to obsidian dark mode for demo consistency. */
 function loadTheme(): 'platinum' | 'obsidian' {
-  try { return window.localStorage.getItem('agentscope-theme') === 'platinum' ? 'platinum' : 'obsidian' } catch { return 'obsidian' }
+  try {
+    const saved = window.localStorage.getItem('agentscope-theme-v2')
+    return saved === 'platinum' ? 'platinum' : 'obsidian'
+  } catch {
+    return 'obsidian'
+  }
 }
 
 /** Root AgentScope shell managing views, 10s live polling, QA actions, and theme state. */
@@ -41,10 +46,15 @@ export default function App() {
   const [toast, setToast] = useState<ToastItem | null>(null)
   const [drawerMsg, setDrawerMsg] = useState<{ id: string; text: string } | null>(null)
 
-  // Synchronize document data-theme attribute and persist choice locally.
+  // Synchronize document data-theme attribute and persist choice safely.
   useEffect(() => {
-    document.documentElement.dataset.theme = theme === 'obsidian' ? 'obsidian' : ''
-    try { window.localStorage.setItem('agentscope-theme', theme) } catch { /* Ignore storage quota errors */ }
+    try {
+      const next = theme === 'obsidian' ? 'obsidian' : ''
+      document.documentElement.dataset.theme = next
+      window.localStorage.setItem('agentscope-theme-v2', theme)
+    } catch {
+      // Ignore storage quota or restricted-frame errors cleanly.
+    }
   }, [theme])
 
   // Poll backend traces/metrics every 10s; retain Golden Demo fallback when offline.
