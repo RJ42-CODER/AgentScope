@@ -46,7 +46,9 @@ ALIAS_MAP: dict[str, str] = {
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
-_SECRET_RE = re.compile(r"(?i)(sk-[A-Za-z0-9_-]{10,}|bearer\s+\S+|(?:api_key|secret|token|password)\s*[:=]\s*\S+)")
+_SECRET_RE = re.compile(
+    r"(?i)(sk-[A-Za-z0-9_-]{10,}|bearer\s+\S+|(?:api_key|secret|token|password)\s*[:=]\s*\S+)"
+)
 
 
 def _maybe_parse_json(value: Any) -> Any:
@@ -163,7 +165,14 @@ def _infer_groq_mapping(unfamiliar_keys: list[str], sample_row: dict[str, Any]) 
             for k, v in proposed.items()
             if k in unfamiliar_keys and v in CANONICAL_FIELDS
         }
-    except (requests.RequestException, json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
+    except (
+        requests.RequestException,
+        json.JSONDecodeError,
+        KeyError,
+        IndexError,
+        TypeError,
+        ValueError,
+    ):
         return {}
 
 
@@ -173,14 +182,30 @@ def _convert_api_res(value: Any) -> list[dict[str, Any]] | None:
     if isinstance(parsed, list) and all(isinstance(i, dict) for i in parsed) and parsed:
         return parsed
     if isinstance(parsed, dict):
-        has_tool = any(isinstance(parsed.get(k), str) and parsed.get(k).strip() for k in ("name", "tool", "function"))
-        status = parsed.get("status") or (parsed.get("result", {}).get("status") if isinstance(parsed.get("result"), dict) else None)
+        has_tool = any(
+            isinstance(parsed.get(k), str) and parsed.get(k).strip()
+            for k in ("name", "tool", "function")
+        )
+        nested_status = (
+            parsed.get("result", {}).get("status")
+            if isinstance(parsed.get("result"), dict)
+            else None
+        )
+        status = parsed.get("status") or nested_status
         if has_tool or isinstance(status, str):
-            return [{
-                "name": parsed.get("name") or parsed.get("tool") or parsed.get("function") or "api_call",
-                "arguments": parsed.get("arguments") if isinstance(parsed.get("arguments"), dict) else {},
-                "result": parsed.get("result") if isinstance(parsed.get("result"), dict) else {"status": status},
-            }]
+            name = (
+                parsed.get("name")
+                or parsed.get("tool")
+                or parsed.get("function")
+                or "api_call"
+            )
+            args = parsed.get("arguments") if isinstance(parsed.get("arguments"), dict) else {}
+            res = (
+                parsed.get("result")
+                if isinstance(parsed.get("result"), dict)
+                else {"status": status}
+            )
+            return [{"name": name, "arguments": args, "result": res}]
     return None
 
 
@@ -197,7 +222,9 @@ def _coerce_field(field: str, value: Any) -> Any:
             return None
         try:
             num = float(val)
-            return None if not math.isfinite(num) else (int(num) if num.is_integer() and isinstance(val, int) else num)
+            if not math.isfinite(num):
+                return None
+            return int(num) if num.is_integer() and isinstance(val, int) else num
         except (TypeError, ValueError):
             return None
     if field == "tool_calls":
@@ -251,7 +278,11 @@ def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
         k
         for rec in records
         for k in rec
-        if k not in CANONICAL_FIELDS and k.strip().lower() not in ALIAS_MAP and k.strip().lower() != "api_res"
+        if (
+            k not in CANONICAL_FIELDS
+            and k.strip().lower() not in ALIAS_MAP
+            and k.strip().lower() != "api_res"
+        )
     })
     groq_map = _infer_groq_mapping(unfamiliar, records[0]) if unfamiliar else {}
     return [_normalize_record(rec, groq_map) for rec in records]
