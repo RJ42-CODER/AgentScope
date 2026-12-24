@@ -1,0 +1,8 @@
+{
+  "trace_id": "import-quoted-text",
+  "user_query": "Can you check the order for O'Connor's \"Express\" delivery?",
+  "agent_response": "Your order is pending.",
+  "tool_calls": [{"name": "check_order_status", "result": {"status": "SUCCESS"}}],
+  "latency_ms": 405,
+  "tokens": {"total": 80}
+}

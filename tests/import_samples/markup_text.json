@@ -1,0 +1,8 @@
+{
+  "trace_id": "import-markup",
+  "user_query": "The order label says <b>Express</b>. Can you check it?",
+  "agent_response": "Your order is pending.",
+  "tool_calls": [{"name": "check_order_status", "result": {"status": "SUCCESS"}}],
+  "latency_ms": 410,
+  "tokens": {"total": 72}
+}
