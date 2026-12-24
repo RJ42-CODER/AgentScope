@@ -1,0 +1,19 @@
+# Lightweight Ruff configuration for AgentScope Python code.
+target-version = "py311"
+line-length = 100
+
+exclude = [
+    ".git",
+    ".venv",
+    "__pycache__",
+    "dist",
+    "node_modules",
+]
+
+[lint]
+# E/W: pycodestyle, F: pyflakes, I: import sorting, B: bugbear, UP: pyupgrade
+select = ["E", "W", "F", "I", "B", "UP"]
+
+[format]
+quote-style = "double"
+indent-style = "space"
