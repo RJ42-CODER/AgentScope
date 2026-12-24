@@ -43,12 +43,12 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
   })()
 
   return (
-    <section className="metal-panel flex h-[690px] flex-col gap-4 overflow-y-auto rounded-[20px] p-5" aria-label="AgentScope Observability Console">
+    <section className="metal-panel flex h-[700px] flex-col gap-4 overflow-y-auto rounded-[20px] p-5" aria-label="AgentScope Observability Console">
       {/* Header bar displaying live trace ID and simulated vs. live execution mode */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--metal-border)] pb-3.5">
         <div className="flex items-center gap-3">
-          <span className="grid size-9 place-items-center rounded-xl border border-violet-500/30 bg-violet-500/10 text-violet-400">
-            <Icon name="focus" size={17} />
+          <span className="grid size-9 place-items-center rounded-xl border border-violet-500/35 bg-violet-500/10 text-[var(--accent-violet)]">
+            <Icon name="focus" size={18} />
           </span>
           <div>
             <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[var(--metal-muted)]">AgentScope Console</p>
@@ -84,7 +84,7 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
       <div className="rounded-2xl border border-[var(--metal-border)] bg-[var(--metal-chart-well)] p-3.5">
         <div className="mb-2.5 flex items-center justify-between font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">
           <span>Execution Waterfall</span>
-          <span className="text-cyan-400">6-stage pipeline</span>
+          <span className="text-[var(--accent-cyan)]">6-stage pipeline</span>
         </div>
         <div className="space-y-1.5">
           {stages.map(s => (
@@ -109,8 +109,8 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
         <div className="space-y-2.5">
           <div className="flex items-center justify-between px-0.5">
             <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">Armed Guardrail Pillars</span>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-emerald-400">
-              <span className="size-1.5 rounded-full bg-emerald-400" /> Ready
+            <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[var(--accent-emerald)]">
+              <span className="size-1.5 rounded-full bg-[var(--accent-emerald)]" /> Ready
             </span>
           </div>
           <div className="grid gap-2.5 sm:grid-cols-2">

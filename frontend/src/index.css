@@ -9,21 +9,25 @@
 
 /* Platinum metallic light palette */
 :root {
-  --metal-canvas: #eceef2;
-  --metal-dot: rgba(15, 17, 21, 0.08);
+  --metal-canvas: #eef0f4;
+  --metal-dot: rgba(71, 85, 105, 0.24);
   --metal-surface: rgba(255, 255, 255, 0.94);
   --metal-elevated: #f3f5f8;
   --metal-chart-well: #e8ebf1;
-  --metal-border: #d5d8df;
-  --metal-ink: #09090b;
-  --metal-muted: #52525b;
+  --metal-border: #d0d5dd;
+  --metal-ink: #0f172a;
+  --metal-muted: #475569;
   --metal-rail: #f7f8fa;
+  --accent-cyan: #0e7490;
+  --accent-amber: #b45309;
+  --accent-violet: #6d28d9;
+  --accent-emerald: #047857;
 }
 
 /* Obsidian metallic dark palette inspired by ResearchGraph Studio */
 [data-theme='obsidian'] {
   --metal-canvas: #07080a;
-  --metal-dot: rgba(255, 255, 255, 0.075);
+  --metal-dot: rgba(255, 255, 255, 0.085);
   --metal-surface: rgba(15, 17, 22, 0.94);
   --metal-elevated: #14171f;
   --metal-chart-well: #0b0d12;
@@ -31,6 +35,10 @@
   --metal-ink: #f4f4f5;
   --metal-muted: #9ca3af;
   --metal-rail: #0a0b0e;
+  --accent-cyan: #22d3ee;
+  --accent-amber: #fbbf24;
+  --accent-violet: #a78bfa;
+  --accent-emerald: #34d399;
 }
 
 @layer base {
@@ -40,11 +48,11 @@
   }
   body {
     background-color: var(--metal-canvas);
-    background-image: radial-gradient(var(--metal-dot) 1px, transparent 1px);
+    background-image: radial-gradient(var(--metal-dot) 1.15px, transparent 1.15px);
     background-size: 20px 20px;
     color: var(--metal-ink);
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: 15px;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
   h1, h2, h3, .font-display {
@@ -77,3 +85,52 @@
 [data-theme='obsidian'] .badge-pos, .dark-surface .badge-pos { color: #6ee7b7; }
 [data-theme='obsidian'] .badge-warn, .dark-surface .badge-warn { color: #fcd34d; }
 [data-theme='obsidian'] .badge-neg, .dark-surface .badge-neg { color: #fda4af; }
+
+/* Theme-aware surface for Live Demo hero banner and Support Chat panel */
+.studio-banner {
+  background: linear-gradient(135deg, #ffffff 0%, #f1f4f9 55%, #e5e9f2 100%);
+  border: 1px solid var(--metal-border);
+  color: var(--metal-ink);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+[data-theme='obsidian'] .studio-banner {
+  background: radial-gradient(ellipse at top right, #252b3b 0%, #151821 55%, #0e1015 100%);
+  border-color: #313644;
+  color: #f4f4f5;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.chat-desk {
+  background: linear-gradient(160deg, #ffffff 0%, #f5f7fb 52%, #eceff5 100%);
+  border: 1px solid var(--metal-border);
+  color: var(--metal-ink);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+[data-theme='obsidian'] .chat-desk {
+  background: radial-gradient(ellipse at top left, #1e222d 0%, #12141b 45%, #0b0c10 100%);
+  border-color: #323644;
+  color: #ffffff;
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.chat-bubble-user {
+  background: linear-gradient(180deg, #27272a 0%, #111114 100%);
+  border: 1px solid #3f3f46;
+  color: #ffffff;
+}
+[data-theme='obsidian'] .chat-bubble-user {
+  background: linear-gradient(180deg, #ffffff 0%, #e4e7ee 100%);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #09090b;
+}
+
+.chat-bubble-agent {
+  background: #ffffff;
+  border: 1px solid var(--metal-border);
+  color: var(--metal-ink);
+}
+[data-theme='obsidian'] .chat-bubble-agent {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #f4f4f5;
+}

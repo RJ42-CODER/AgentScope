@@ -120,21 +120,21 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
 
   return (
     <div className="space-y-4">
-      <section className="relative overflow-hidden rounded-[20px] border border-[#313644] bg-[radial-gradient(ellipse_at_top_right,#252b3b_0%,#151821_55%,#0e1015_100%)] px-5 py-5 text-white shadow-[0_8px_24px_rgba(0,0,0,0.35),inset_0_1px_0_rgba(255,255,255,0.1)]">
+      <section className="studio-banner relative overflow-hidden rounded-[20px] px-5 py-5">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <div className="inline-flex items-center gap-2 rounded-full border border-cyan-400/30 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-cyan-300">
-              <span className="size-1.5 rounded-full bg-cyan-400" /> Unified Real-Time Evaluation
+            <div className="inline-flex items-center gap-2 rounded-full border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--accent-cyan)]">
+              <span className="size-1.5 rounded-full bg-[var(--accent-cyan)]" /> Unified Real-Time Evaluation
             </div>
             <h1 className="mt-2 font-display text-2xl font-semibold tracking-[-0.03em] sm:text-3xl">Live support &amp; observability demo</h1>
-            <p className="mt-1 text-xs text-zinc-300">Chat with the support agent on the left while AgentScope audits truth, policy, role, and latency on the right.</p>
+            <p className="mt-1 text-[13.5px] text-[var(--metal-muted)]">Chat with the support agent on the left while AgentScope audits truth, policy, role, and latency on the right.</p>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-white/15 bg-black/35 p-1" role="group" aria-label="Execution mode">
-            <button type="button" onClick={() => setMode('live')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition ${mode === 'live' ? 'metal-chrome-btn' : 'text-zinc-400 hover:text-white'}`}>
-              <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-400' : 'bg-zinc-500'}`} /> Live Mode (Groq)
+          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-1" role="group" aria-label="Execution mode">
+            <button type="button" onClick={() => setMode('live')} className={`flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-[13px] font-semibold transition ${mode === 'live' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)] hover:text-[var(--metal-ink)]'}`}>
+              <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-500' : 'bg-zinc-400'}`} /> Live Mode (Groq)
             </button>
-            <button type="button" onClick={() => setMode('replay')} className={`flex min-h-9 items-center gap-2 rounded-lg px-3.5 text-xs font-semibold transition ${mode === 'replay' ? 'metal-chrome-btn' : 'text-zinc-400 hover:text-white'}`}>
-              <span className="size-2 rounded-full bg-amber-400" /> Replay Backup
+            <button type="button" onClick={() => setMode('replay')} className={`flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-[13px] font-semibold transition ${mode === 'replay' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)] hover:text-[var(--metal-ink)]'}`}>
+              <span className="size-2 rounded-full bg-amber-500" /> Replay Backup
             </button>
           </div>
         </div>
