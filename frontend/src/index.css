@@ -1,42 +1,56 @@
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500;600&display=swap');
 @import 'tailwindcss';
 
 @theme {
-  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
-  --font-display: 'Space Grotesk', 'Inter', ui-sans-serif, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+  --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, monospace;
 }
 
+/* Platinum metallic light palette */
 :root {
   --metal-canvas: #eceef2;
-  --metal-surface: rgba(255, 255, 255, 0.92);
-  --metal-elevated: #f7f8fa;
+  --metal-dot: rgba(15, 17, 21, 0.08);
+  --metal-surface: rgba(255, 255, 255, 0.94);
+  --metal-elevated: #f3f5f8;
+  --metal-chart-well: #e8ebf1;
   --metal-border: #d5d8df;
-  --metal-ink: #0f1115;
-  --metal-muted: #4b515c;
-  --metal-rail: #f6f7f9;
+  --metal-ink: #09090b;
+  --metal-muted: #52525b;
+  --metal-rail: #f7f8fa;
 }
 
+/* Obsidian metallic dark palette inspired by ResearchGraph Studio */
 [data-theme='obsidian'] {
-  --metal-canvas: #0b0c10;
-  --metal-surface: rgba(22, 24, 30, 0.92);
-  --metal-elevated: #1b1e26;
-  --metal-border: #2c303b;
-  --metal-ink: #f4f5f7;
-  --metal-muted: #a1a8b5;
-  --metal-rail: #101217;
+  --metal-canvas: #07080a;
+  --metal-dot: rgba(255, 255, 255, 0.075);
+  --metal-surface: rgba(15, 17, 22, 0.94);
+  --metal-elevated: #14171f;
+  --metal-chart-well: #0b0d12;
+  --metal-border: #262933;
+  --metal-ink: #f4f4f5;
+  --metal-muted: #9ca3af;
+  --metal-rail: #0a0b0e;
 }
 
 @layer base {
-  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
   body {
-    background: var(--metal-canvas);
+    background-color: var(--metal-canvas);
+    background-image: radial-gradient(var(--metal-dot) 1px, transparent 1px);
+    background-size: 20px 20px;
     color: var(--metal-ink);
     font-family: var(--font-sans);
     font-size: 14px;
     transition: background-color 0.2s ease, color 0.2s ease;
   }
-  h1, h2, h3, .font-display { font-family: var(--font-display); }
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.025em;
+  }
   button:not(:disabled) { cursor: pointer; }
 }
 
@@ -44,18 +58,19 @@
   background: var(--metal-surface);
   border: 1px solid var(--metal-border);
   backdrop-filter: blur(12px);
-  box-shadow: 0 2px 6px rgba(10, 12, 18, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: 0 2px 8px rgba(9, 9, 11, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.5);
 }
 [data-theme='obsidian'] .metal-panel {
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .metal-chrome-btn {
-  background: linear-gradient(180deg, #2d3038 0%, #121318 100%);
-  border: 1px solid #3c404b;
+  background: linear-gradient(180deg, #27272a 0%, #111114 100%);
+  border: 1px solid #3f3f46;
   color: #ffffff;
-  box-shadow: 0 2px 6px rgba(9, 10, 14, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 .metal-chrome-btn:hover:not(:disabled) { filter: brightness(1.16); }
+
 .badge-pos { border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); color: #065f46; }
 .badge-warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.14); color: #92400e; }
 .badge-neg { border-color: rgba(244, 63, 94, 0.38); background: rgba(244, 63, 94, 0.12); color: #9f1239; }
