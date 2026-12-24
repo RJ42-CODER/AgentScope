@@ -1,5 +1,6 @@
 import { normalizeTrace, type Trace } from '../api/client'
 
+/** Built-in Golden Demo dataset matching the Canonical Schema and 4-pillar verdict format. */
 const RAW_DEMO_TRACES = [
   {
     trace_id: 'tr_84926',
@@ -113,4 +114,5 @@ const RAW_DEMO_TRACES = [
   },
 ]
 
+// Pre-normalize demo records at startup so offline fallback renders immediately.
 export const DEMO_TRACES: Trace[] = RAW_DEMO_TRACES.map(normalizeTrace).filter((t): t is Trace => t !== null)

@@ -2,6 +2,7 @@ import { Icon } from './Icons'
 
 export type ToastItem = { kind: 'success' | 'error' | 'info'; message: string }
 
+/** Dismissible status toast used for safe API and upload feedback without raw stack traces. */
 export function Toast({ toast, onDismiss }: { toast: ToastItem | null; onDismiss: () => void }) {
   if (!toast) return null
   const accent =

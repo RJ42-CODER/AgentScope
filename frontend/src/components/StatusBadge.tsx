@@ -1,5 +1,6 @@
 import { negative, positive, warning } from '../api/client'
 
+/** Status pill badge mapping pass/warn/fail verdicts to high-contrast semantic tones. */
 export function StatusBadge({ value }: { value: string }) {
   const label = value || 'NOT RECORDED'
   const isPos = positive.test(label)

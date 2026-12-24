@@ -5,6 +5,7 @@ export type ReplayScenario = {
   isSimulated: true; rawTrace: Record<string, unknown>
 }
 
+/** Predefined Replay Backup scenarios covering clean passes and key agent failure modes. */
 export const REPLAY_SCENARIOS: ReplayScenario[] = [
   {
     id: 'pass',
@@ -133,11 +134,13 @@ export const REPLAY_SCENARIOS: ReplayScenario[] = [
   },
 ]
 
+/** Map arbitrary judge chat prompts to the closest deterministic Replay Backup scenario. */
 export function matchReplayScenario(input: string): ReplayScenario {
   const lower = input.toLowerCase()
   return REPLAY_SCENARIOS.find(s => s.keywords.some(kw => lower.includes(kw))) ?? REPLAY_SCENARIOS[0]
 }
 
+/** Construct an internally consistent simulated Trace stamped with the active trace ID. */
 export function buildSimulatedTrace(scenario: ReplayScenario, userMessage: string, traceId: string): Trace | null {
   const createdAt = new Date().toISOString()
   return normalizeTrace({ ...scenario.rawTrace, trace_id: traceId, user_query: userMessage, created_at: createdAt })

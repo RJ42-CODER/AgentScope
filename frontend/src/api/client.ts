@@ -1,3 +1,4 @@
+/** Canonical frontend types and API client aligned with engine/assessor.py and FastAPI routes. */
 export type Dict = Record<string, unknown>
 export type Pillar = { status: string; reason: string; details: Dict }
 export type ToolCall = { name: string; input: unknown; output: unknown; status: string; latencyMs?: number }
@@ -10,6 +11,7 @@ export type Trace = {
 }
 
 export const pillarNames = ['Outcome Truth', 'Evidence & Policy', 'Role & Style', 'Efficiency'] as const
+// Ordered pillar keys allow flexible matching across engine and backend payload aliases.
 const pillarKeys = [
   ['outcome_truth', 'truth', 'outcome'],
   ['evidence_policy', 'evidence_and_policy', 'policy', 'evidence'],
@@ -32,6 +34,7 @@ export const isUnknown = (t: Trace) => t.gap.hasGaps || hasStatus(t, /UNKNOWN|UN
 export const isVerified = (t: Trace) => t.qaOverride === 'PASS' || (!isUnknown(t) && !hasStatus(t, new RegExp(`${warning.source}|${negative.source}`)) && positive.test(t.overall))
 export const requiresQA = (t: Trace) => !t.qaOverride && (isUnknown(t) || hasStatus(t, new RegExp(`${warning.source}|${negative.source}`)))
 
+/** Parse both numeric token counts and structured { prompt, completion, total } payloads. */
 function parseTokens(raw: unknown): Trace['tokens'] {
   if (typeof raw === 'number' && Number.isFinite(raw)) return { total: raw }
   const t = obj(raw)
@@ -39,6 +42,7 @@ function parseTokens(raw: unknown): Trace['tokens'] {
   return total !== undefined || prompt !== undefined || completion !== undefined ? { prompt, completion, total: total ?? ((prompt ?? 0) + (completion ?? 0)) } : undefined
 }
 
+/** Extract missing evidence fields, unverified hypotheses, and suggested human check. */
 function parseGap(v: Dict, rec: Dict): EvidenceGap {
   const g = obj(pick(v, 'evidence_gap', 'evidence_gap_diagnosis', 'diagnosis') ?? pick(rec, 'evidence_gap'))
   const missingRaw = pick(g, 'missing_evidence', 'missing_fields', 'missing_field', 'field')
@@ -49,6 +53,7 @@ function parseGap(v: Dict, rec: Dict): EvidenceGap {
   return { hasGaps: Boolean(g.has_gaps ?? (missing.length || causes.length || suggestedCheck)), missing, causes, suggestedCheck }
 }
 
+/** Normalize any raw, nested, or backend-wrapped trace object into the UI Trace contract. */
 export function normalizeTrace(input: unknown): Trace | null {
   const raw = obj(input)
   const rec = { ...raw, ...obj(decode(pick(raw, 'normalized_json', 'normalized', 'trace'))) }
@@ -77,6 +82,7 @@ export function normalizeTrace(input: unknown): Trace | null {
   }
 }
 
+// Always wrap fetch in try/catch and abort stale polling requests after 10 seconds.
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '')
 async function request(path: string, init: RequestInit = {}, signal?: AbortSignal) {
   try {

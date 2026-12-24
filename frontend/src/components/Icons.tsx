@@ -1,3 +1,4 @@
+/** Minimal inline SVG icon registry avoiding heavy external icon bundles. */
 const paths = {
   logo: 'M12 2.5 21 7.6v8.8l-9 5.1-9-5.1V7.6L12 2.5ZM3.2 7.7 12 13l8.8-5.3M12 13v8.3M7.5 5.1l8.9 5.3v4.9',
   grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
@@ -22,6 +23,7 @@ const paths = {
 
 export type IconName = keyof typeof paths
 
+/** Render a crisp stroke-based icon sized consistently across buttons and headers. */
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
