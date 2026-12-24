@@ -1,0 +1,58 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap');
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Space Grotesk', 'Inter', ui-sans-serif, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+:root {
+  --metal-canvas: #eceef2;
+  --metal-surface: rgba(255, 255, 255, 0.92);
+  --metal-elevated: #f7f8fa;
+  --metal-border: #d5d8df;
+  --metal-ink: #0f1115;
+  --metal-muted: #4b515c;
+  --metal-rail: #f6f7f9;
+}
+
+[data-theme='obsidian'] {
+  --metal-canvas: #0b0c10;
+  --metal-surface: rgba(22, 24, 30, 0.92);
+  --metal-elevated: #1b1e26;
+  --metal-border: #2c303b;
+  --metal-ink: #f4f5f7;
+  --metal-muted: #a1a8b5;
+  --metal-rail: #101217;
+}
+
+@layer base {
+  html { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+  body {
+    background: var(--metal-canvas);
+    color: var(--metal-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    transition: background-color 0.2s ease, color 0.2s ease;
+  }
+  h1, h2, h3, .font-display { font-family: var(--font-display); }
+  button:not(:disabled) { cursor: pointer; }
+}
+
+.metal-panel {
+  background: var(--metal-surface);
+  border: 1px solid var(--metal-border);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 2px 6px rgba(10, 12, 18, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+[data-theme='obsidian'] .metal-panel {
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.metal-chrome-btn {
+  background: linear-gradient(180deg, #2d3038 0%, #121318 100%);
+  border: 1px solid #3c404b;
+  color: #ffffff;
+  box-shadow: 0 2px 6px rgba(9, 10, 14, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.metal-chrome-btn:hover:not(:disabled) { filter: brightness(1.16); }
