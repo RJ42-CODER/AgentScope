@@ -5,10 +5,7 @@ function OrbitMesh() {
   return (
     <svg
       aria-hidden="true"
-      className={
-        'pointer-events-none absolute inset-y-0 right-0 h-full ' +
-        'w-[56%] min-w-[440px] max-w-[680px] opacity-35 sm:opacity-85'
-      }
+      className="pointer-events-none absolute inset-y-0 right-0 h-full w-[56%] min-w-[440px] max-w-[680px] opacity-35 sm:opacity-85"
       viewBox="0 0 650 230"
       preserveAspectRatio="xMaxYMid slice"
     >
@@ -75,25 +72,11 @@ export function HeroBanner({ modeLabel }: { modeLabel: string }) {
   })()
 
   return (
-    <section
-      className={
-        'relative isolate min-h-[212px] overflow-hidden rounded-[20px] ' +
-        'border border-[#333742] bg-[linear-gradient(118deg,#0c0d11_6%,' +
-        '#161820_58%,#252934)] p-6 text-white ' +
-        'shadow-[0_8px_24px_rgba(9,10,14,0.28),inset_0_1px_0_#ffffff28] ' +
-        'sm:px-8 sm:py-7'
-      }
-    >
+    <section className="hero-obsidian relative isolate min-h-[212px] overflow-hidden rounded-[20px] p-6 sm:px-8 sm:py-7">
       <OrbitMesh />
       <div className="relative max-w-[520px]">
         {/* Subtle pill label identifying active live or demo data source */}
-        <div
-          className={
-            'mb-4 inline-flex items-center gap-2 rounded-full border ' +
-            'border-[#4c515f] bg-[#22252e]/90 px-3 py-1 font-mono ' +
-            'text-[11px] uppercase tracking-[.1em] text-zinc-200'
-          }
-        >
+        <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-[#4c515f] bg-[#22252e]/90 px-3 py-1 font-mono text-[11px] uppercase tracking-[.1em] text-zinc-200">
           <Icon name="activity" size={13} />
           Agent Observability · {safeMode}
         </div>

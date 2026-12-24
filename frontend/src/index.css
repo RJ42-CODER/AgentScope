@@ -108,7 +108,15 @@
 [data-theme='obsidian'] .badge-warn, .dark-surface .badge-warn { color: #fcd34d; }
 [data-theme='obsidian'] .badge-neg, .dark-surface .badge-neg { color: #fda4af; }
 
-/* Theme-aware hero banner for Overview and Live Demo */
+/* Always-obsidian banner keeping the orbital mesh high-contrast in both themes */
+.hero-obsidian {
+  background: linear-gradient(118deg, #0c0d11 6%, #161820 58%, #252934 100%);
+  border: 1px solid #333742;
+  color: #ffffff;
+  box-shadow: 0 8px 24px rgba(9, 10, 14, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+/* Theme-aware hero banner for Live Demo */
 .studio-banner {
   background: linear-gradient(135deg, #f3f5f8 0%, #e7ebf1 55%, #dce1e9 100%);
   border: 1px solid var(--metal-border);
