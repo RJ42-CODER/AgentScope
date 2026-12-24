@@ -1,0 +1,117 @@
+/** Canonical frontend types and API client aligned with engine/assessor.py and FastAPI routes. */
+export type Dict = Record<string, unknown>
+export type Pillar = { status: string; reason: string; details: Dict }
+export type ToolCall = { name: string; input: unknown; output: unknown; status: string; latencyMs?: number }
+export type EvidenceGap = { hasGaps: boolean; missing: string[]; causes: string[]; suggestedCheck: string }
+export type Trace = {
+  id: string; query: string; response: string; latency?: number
+  tokens?: { prompt?: number; completion?: number; total?: number }
+  cost: string; created: string; overall: string; pillars: Pillar[]; tools: ToolCall[]
+  reasons: string[]; violations: string[]; gap: EvidenceGap; qaOverride?: 'PASS' | 'FAIL'; raw: Dict
+}
+
+export const pillarNames = ['Outcome Truth', 'Evidence & Policy', 'Role & Style', 'Efficiency'] as const
+// Ordered pillar keys allow flexible matching across engine and backend payload aliases.
+const pillarKeys = [
+  ['outcome_truth', 'truth', 'outcome'],
+  ['evidence_policy', 'evidence_and_policy', 'policy', 'evidence'],
+  ['role_style', 'role_and_style', 'role', 'style'],
+  ['efficiency', 'performance'],
+]
+export const obj = (v: unknown): Dict => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Dict) : {})
+const decode = (v: unknown): unknown => { if (typeof v !== 'string') return v; try { return JSON.parse(v) } catch { return v } }
+export const pick = (r: Dict, ...keys: string[]) => keys.map(k => r[k]).find(v => v != null && v !== '')
+export const asText = (v: unknown, fallback = 'Not recorded'): string =>
+  v == null || v === '' ? fallback : typeof v === 'string' ? v : JSON.stringify(v, null, 2) ?? fallback
+export const asNum = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+const normStatus = (v: unknown) => (typeof v === 'string' ? v.trim().toUpperCase().replaceAll('_', ' ') : '')
+
+export const positive = /^(PASS(?:ED)?|VERIFIED(?: PASS)?|GROUNDED|ON[ -]BRAND|NORMAL|SUCCESS|SUCCEEDED|COMPLETED|OK|APPROVED)$/
+export const warning = /UNKNOWN|INCOMPLETE|MISSING|LATENCY|TONE MISMATCH|UNVERIFIED|UNSUPPORTED|NEEDS REVIEW|WARN/
+export const negative = /FALSE CLAIM|FAIL|FLAG|VIOLATION|DRIFT|LOOP|SPIKE|BLOCK|ERROR/
+export const hasStatus = (t: Trace, re: RegExp) => [t.overall, ...t.pillars.map(p => p.status)].some(v => re.test(v))
+export const isUnknown = (t: Trace) => t.gap.hasGaps || hasStatus(t, /UNKNOWN|UNVERIFIED|MISSING/)
+export const isVerified = (t: Trace) => t.qaOverride === 'PASS' || (!isUnknown(t) && !hasStatus(t, new RegExp(`${warning.source}|${negative.source}`)) && positive.test(t.overall))
+export const requiresQA = (t: Trace) => !t.qaOverride && (isUnknown(t) || hasStatus(t, new RegExp(`${warning.source}|${negative.source}`)))
+
+/** Parse both numeric token counts and structured { prompt, completion, total } payloads. */
+function parseTokens(raw: unknown): Trace['tokens'] {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return { total: raw }
+  const t = obj(raw)
+  const total = asNum(t.total), prompt = asNum(t.prompt ?? t.input), completion = asNum(t.completion ?? t.output)
+  return total !== undefined || prompt !== undefined || completion !== undefined ? { prompt, completion, total: total ?? ((prompt ?? 0) + (completion ?? 0)) } : undefined
+}
+
+/** Extract missing evidence fields, unverified hypotheses, and suggested human check. */
+function parseGap(v: Dict, rec: Dict): EvidenceGap {
+  const g = obj(pick(v, 'evidence_gap', 'evidence_gap_diagnosis', 'diagnosis') ?? pick(rec, 'evidence_gap'))
+  const missingRaw = pick(g, 'missing_evidence', 'missing_fields', 'missing_field', 'field')
+  const causesRaw = pick(g, 'unverified_hypotheses', 'possible_causes', 'unverified_causes', 'hypotheses')
+  const toList = (val: unknown): string[] => (Array.isArray(val) ? val.map(x => asText(x, '')).filter(Boolean) : val ? [asText(val)] : [])
+  const missing = toList(missingRaw), causes = toList(causesRaw)
+  const suggestedCheck = asText(pick(g, 'suggested_human_check', 'suggested_check', 'next_step'), '')
+  return { hasGaps: Boolean(g.has_gaps ?? (missing.length || causes.length || suggestedCheck)), missing, causes, suggestedCheck }
+}
+
+/** Normalize any raw, nested, or backend-wrapped trace object into the UI Trace contract. */
+export function normalizeTrace(input: unknown): Trace | null {
+  const raw = obj(input)
+  const rec = { ...raw, ...obj(decode(pick(raw, 'normalized_json', 'normalized', 'trace'))) }
+  const v = obj(decode(pick(raw, 'verdict_json', 'verdict', 'evaluation', 'assessment', 'verdicts') ?? pick(rec, 'verdict', 'verdict_json')))
+  const id = pick(rec, 'trace_id', 'id')
+  if (typeof id !== 'string' && typeof id !== 'number') return null
+  const map = obj(pick(v, 'verdicts', 'pillars') ?? pick(rec, 'verdicts', 'pillars') ?? v)
+  const reasons = Array.isArray(v.reasons) ? v.reasons.map(x => asText(x, '')).filter(Boolean) : []
+  const violations = Array.isArray(v.policy_violations) ? v.policy_violations.map(x => asText(x, '')).filter(Boolean) : []
+  const pillars = pillarKeys.map((keys, i) => {
+    const val = pick(map, ...keys, pillarNames[i])
+    const d = obj(val)
+    return { status: normStatus(typeof val === 'string' ? val : pick(d, 'status', 'verdict', 'badge')), reason: asText(pick(d, 'reason', 'explanation', 'message'), reasons[i] ?? ''), details: d }
+  })
+  const rawTools = pick(rec, 'tool_calls')
+  const tools: ToolCall[] = Array.isArray(rawTools) ? rawTools.map(item => {
+    const c = obj(item), res = obj(c.result ?? c.output)
+    return { name: asText(pick(c, 'name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
+  }) : []
+  const meta = obj(rec.metadata)
+  return {
+    id: String(id), query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
+    latency: asNum(rec.latency_ms), tokens: parseTokens(rec.tokens), cost: asText(pick(rec, 'cost', 'cost_usd') ?? pick(meta, 'cost', 'cost_usd'), '—'),
+    created: asText(pick(rec, 'created_at', 'timestamp'), ''), overall: normStatus(pick(v, 'overall_status', 'overall_verdict', 'overall', 'status') ?? pick(rec, 'overall_status')),
+    pillars, tools, reasons, violations, gap: parseGap(v, rec), raw,
+  }
+}
+
+// Always wrap fetch in try/catch and abort stale polling requests after 10 seconds.
+const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000').replace(/\/+$/, '')
+async function request(path: string, init: RequestInit = {}, signal?: AbortSignal) {
+  try {
+    const res = await fetch(`${API_BASE}${path}`, { ...init, cache: 'no-store', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(10000)]) : AbortSignal.timeout(25000) })
+    if (!res.ok) throw new Error(String(res.status))
+    return res.status === 204 ? null : await res.json()
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('Request failed')
+  }
+}
+
+export async function getTraces(signal?: AbortSignal): Promise<Trace[]> {
+  const data: unknown = await request('/traces', {}, signal)
+  const rows = Array.isArray(data) ? data : pick(obj(data), 'traces', 'items', 'data', 'results')
+  if (!Array.isArray(rows)) throw new Error('Invalid trace payload')
+  return rows.map(normalizeTrace).filter((t): t is Trace => t !== null)
+}
+export async function getMetrics(signal?: AbortSignal): Promise<Dict> {
+  const res = obj(await request('/metrics', {}, signal))
+  return obj(pick(res, 'metrics', 'data') ?? res)
+}
+export function ingest(file: File) { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
+export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
+export function sendAgentChat(message: string, traceId: string, signal?: AbortSignal) {
+  return request('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, trace_id: traceId }) }, signal)
+}
+export function triggerSlackAlert(payload: Dict) {
+  return request('/alerts/slack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+}
+export const fmt = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+export const formatDuration = (n?: number) => (n === undefined ? '—' : n >= 1000 ? `${fmt.format(n / 1000)} s` : `${fmt.format(n)} ms`)
+export const formatDate = (s: string) => { const t = Date.parse(s); return Number.isFinite(t) ? new Intl.DateTimeFormat(undefined, { dateStyle: 'short', timeStyle: 'short' }).format(t) : '—' }

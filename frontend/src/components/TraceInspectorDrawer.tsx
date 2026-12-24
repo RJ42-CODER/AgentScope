@@ -1,0 +1,153 @@
+import { useEffect, useRef, useState } from 'react'
+import { asText, fmt, formatDate, formatDuration, negative, pillarNames, positive, requiresQA, type Trace } from '../api/client'
+import { EvidenceGapCard } from './EvidenceGapCard'
+import { Icon } from './Icons'
+import { StatusBadge } from './StatusBadge'
+import { TruthClaimDiffCard } from './TruthClaimDiffCard'
+
+type Props = {
+  trace: Trace; onClose: () => void; onMarkPass: (id: string) => void
+  onMarkFail: (id: string) => void; onReplay: (id: string) => void; busy: boolean; feedback: string
+}
+
+/** Slide-over trace drawer with execution waterfall, Truth vs. Claim diff, and raw JSON. */
+export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, onReplay, busy, feedback }: Props) {
+  const [tab, setTab] = useState<'waterfall' | 'diff' | 'raw'>('waterfall')
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useEffect(() => { const d = dialogRef.current; d?.showModal(); return () => d?.close() }, [])
+
+  // Compute safe total span so waterfall bars scale cleanly even when latency is omitted.
+  const totalMs = Math.max(trace.latency ?? trace.tools.reduce((s, t) => s + (t.latencyMs ?? 300), 400), 500)
+  const tokStr = trace.tokens?.total !== undefined ? fmt.format(trace.tokens.total) : '—'
+  const tokSub = trace.tokens?.prompt !== undefined ? `in ${trace.tokens.prompt} · out ${trace.tokens.completion ?? 0}` : 'total tokens'
+  let offset = 120
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-label={`Trace ${trace.id}`}
+      onCancel={e => { e.preventDefault(); onClose() }}
+      onClick={e => { if (e.target === e.currentTarget) onClose() }}
+      className="fixed inset-y-0 right-0 left-auto m-0 h-[100dvh] max-h-[100dvh] w-full max-w-[680px] overflow-auto border-l border-[var(--metal-border)] bg-[var(--metal-canvas)] text-[var(--metal-ink)] shadow-2xl backdrop:bg-black/60"
+    >
+      <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[var(--metal-border)] bg-[var(--metal-rail)] px-5 py-3.5 backdrop-blur">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <h2 className="font-display text-lg font-semibold tracking-tight break-all">Trace {trace.id}</h2>
+          <StatusBadge value={trace.qaOverride ? `QA ${trace.qaOverride}` : trace.overall} />
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close inspector" className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--metal-border)] bg-[var(--metal-elevated)] hover:brightness-95">
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+
+      <div className="space-y-5 p-5 sm:p-6">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          {[
+            ['Duration', formatDuration(trace.latency), formatDate(trace.created)],
+            ['Tokens', tokStr, tokSub],
+            ['Cost', trace.cost, 'estimated run cost'],
+            ['Tool Calls', String(trace.tools.length), trace.tools.length ? 'recorded spans' : 'none recorded'],
+          ].map(([k, v, sub]) => (
+            <div key={k} className="metal-panel rounded-xl p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--metal-muted)]">{k}</p>
+              <p className="mt-1 font-display text-base font-semibold tabular-nums break-all">{v}</p>
+              <p className="mt-0.5 truncate text-[11px] text-[var(--metal-muted)]">{sub}</p>
+            </div>
+          ))}
+        </div>
+
+        <section className="grid gap-2.5 sm:grid-cols-2" aria-label="4-Pillar verdicts">
+          {trace.pillars.map((p, i) => (
+            <div key={pillarNames[i]} className="metal-panel rounded-xl p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold">{pillarNames[i]}</span>
+                <StatusBadge value={p.status} />
+              </div>
+              {p.reason && <p className="mt-2 text-xs leading-relaxed text-[var(--metal-muted)]">{p.reason}</p>}
+            </div>
+          ))}
+        </section>
+
+        {(requiresQA(trace) || trace.gap.hasGaps || busy || feedback) && (
+          <EvidenceGapCard trace={trace} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busy={busy} feedback={feedback} />
+        )}
+
+        <div className="flex flex-wrap gap-1 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-1" role="tablist">
+          {([['waterfall', 'Execution waterfall'], ['diff', 'Truth vs. claim'], ['raw', 'Raw JSON']] as const).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={tab === key}
+              onClick={() => setTab(key)}
+              className={`min-h-9 rounded-lg px-3 text-xs font-semibold transition ${tab === key ? 'metal-chrome-btn' : 'text-[var(--metal-muted)]'}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'waterfall' && (
+          <section className="space-y-4">
+            <div className="metal-panel rounded-xl p-4">
+              <div className="mb-3 flex items-center justify-between font-mono text-[11px] text-[var(--metal-muted)]">
+                <span>EXECUTION WATERFALL</span>
+                <span>0 ms → {formatDuration(totalMs)}</span>
+              </div>
+              <div className="space-y-2.5">
+                {[{ label: 'User Query', span: 120, left: 0, status: 'OK' }, ...trace.tools.map(t => {
+                  const span = t.latencyMs ?? Math.round(totalMs / Math.max(trace.tools.length + 1, 2))
+                  const row = { label: t.name, span, left: offset, status: t.status }
+                  offset += Math.round(span * 0.75)
+                  return row
+                }), { label: 'Agent Reply', span: Math.max(totalMs - offset, 180), left: Math.min(offset, totalMs - 180), status: trace.overall }].map((item, idx) => {
+                  const pctLeft = Math.min(82, Math.round((item.left / totalMs) * 100))
+                  const pctWidth = Math.max(10, Math.min(100 - pctLeft, Math.round((item.span / totalMs) * 100)))
+                  const barTone = positive.test(item.status) ? 'bg-emerald-500/80' : negative.test(item.status) ? 'bg-rose-500/85' : 'bg-amber-500/85'
+                  return (
+                    <div key={`${item.label}-${idx}`} className="grid grid-cols-[125px_1fr_58px] items-center gap-2 text-xs">
+                      <span className="truncate font-mono font-medium">{item.label}</span>
+                      <div className="relative h-5 rounded-md bg-[var(--metal-elevated)]">
+                        <div className={`absolute top-1 bottom-1 rounded ${barTone}`} style={{ left: `${pctLeft}%`, width: `${pctWidth}%` }} />
+                      </div>
+                      <span className="text-right font-mono text-[11px] text-[var(--metal-muted)]">{formatDuration(item.span)}</span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="metal-panel rounded-xl p-3.5">
+              <p className="font-mono text-[11px] font-semibold uppercase text-[var(--metal-muted)]">User query</p>
+              <p className="mt-1.5 text-sm break-words">{trace.query || 'Not recorded'}</p>
+            </div>
+            {trace.tools.map((tool, i) => (
+              <div key={i} className="metal-panel space-y-2 rounded-xl p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-xs font-semibold">{i + 1}. {tool.name}</span>
+                  <StatusBadge value={tool.status} />
+                </div>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <pre className="max-h-36 overflow-auto rounded-lg bg-[var(--metal-elevated)] p-2.5 font-mono text-xs whitespace-pre-wrap break-all">{asText(tool.input, 'No arguments')}</pre>
+                  <pre className="max-h-36 overflow-auto rounded-lg bg-[var(--metal-elevated)] p-2.5 font-mono text-xs whitespace-pre-wrap break-all">{asText(tool.output, 'Null / missing output')}</pre>
+                </div>
+              </div>
+            ))}
+            <div className="metal-panel rounded-xl p-3.5">
+              <p className="font-mono text-[11px] font-semibold uppercase text-[var(--metal-muted)]">Agent response</p>
+              <p className="mt-1.5 text-sm break-words">{trace.response || 'Not recorded'}</p>
+            </div>
+          </section>
+        )}
+
+        {tab === 'diff' && <TruthClaimDiffCard trace={trace} />}
+
+        {tab === 'raw' && (
+          <pre className="metal-panel max-h-[60vh] overflow-auto rounded-xl p-4 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">
+            {asText(trace.raw)}
+          </pre>
+        )}
+      </div>
+    </dialog>
+  )
+}
