@@ -53,6 +53,22 @@ function parseGap(v: Dict, rec: Dict): EvidenceGap {
   return { hasGaps: Boolean(g.has_gaps ?? (missing.length || causes.length || suggestedCheck)), missing, causes, suggestedCheck }
 }
 
+/** Match a flat backend reason string to its pillar index, or null when ambiguous. */
+function classifyReasonPillar(reason: string): number | null {
+  try {
+    const s = reason.toLowerCase()
+    // Check Efficiency and Role & Style before Policy/Truth so specific keywords win.
+    if (/\b(loop|tool loop|tokens?|latency|cost|spike|timeout)\b/.test(s)) return 3
+    if (/\b(role[ _]drift|tone|dismissive|restricted|brand|unauthorized|leak)\b/.test(s)) return 2
+    if (/\b(refund_policy|cancellation_policy|policy|violation|missing|unsupported)\b/.test(s)) return 1
+    if (/\b(false claim|claimed|incomplete|failed or pending|action stayed)\b/.test(s)) return 0
+    // Ambiguous strings stay in the shared Assessment Reasons list instead of guessing.
+    return null
+  } catch {
+    return null
+  }
+}
+
 /** Normalize any raw, nested, or backend-wrapped trace object into the UI Trace contract. */
 export function normalizeTrace(input: unknown): Trace | null {
   const raw = obj(input)
@@ -63,10 +79,24 @@ export function normalizeTrace(input: unknown): Trace | null {
   const map = obj(pick(v, 'verdicts', 'pillars') ?? pick(rec, 'verdicts', 'pillars') ?? v)
   const reasons = Array.isArray(v.reasons) ? v.reasons.map(x => asText(x, '')).filter(Boolean) : []
   const violations = Array.isArray(v.policy_violations) ? v.policy_violations.map(x => asText(x, '')).filter(Boolean) : []
+
+  // Group flat reasons by semantic pillar instead of array index so warnings never misalign.
+  const bucketed: string[][] = [[], [], [], []]
+  for (const r of reasons) {
+    const idx = classifyReasonPillar(r)
+    if (idx !== null) bucketed[idx].push(r)
+  }
+
   const pillars = pillarKeys.map((keys, i) => {
     const val = pick(map, ...keys, pillarNames[i])
     const d = obj(val)
-    return { status: normStatus(typeof val === 'string' ? val : pick(d, 'status', 'verdict', 'badge')), reason: asText(pick(d, 'reason', 'explanation', 'message'), reasons[i] ?? ''), details: d }
+    const explicit = asText(pick(d, 'reason', 'explanation', 'message'), '')
+    const fallback = bucketed[i].join(' ')
+    return {
+      status: normStatus(typeof val === 'string' ? val : pick(d, 'status', 'verdict', 'badge')),
+      reason: explicit || fallback,
+      details: d,
+    }
   })
   const rawTools = pick(rec, 'tool_calls')
   const tools: ToolCall[] = Array.isArray(rawTools) ? rawTools.map(item => {

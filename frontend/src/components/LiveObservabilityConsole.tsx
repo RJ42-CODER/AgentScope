@@ -141,6 +141,18 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
             ))}
           </div>
 
+          {/* Complete list of backend assessment reasons kept verbatim below the 4 cards */}
+          {trace.reasons.length > 0 && (
+            <section className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-3" aria-label="Assessment reasons">
+              <p className="font-mono text-[11px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">
+                Assessment Reasons ({trace.reasons.length})
+              </p>
+              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-xs leading-relaxed">
+                {trace.reasons.map((r, i) => <li key={i} className="break-words">{r}</li>)}
+              </ul>
+            </section>
+          )}
+
           <TruthClaimDiffCard trace={trace} />
 
           {(requiresQA(trace) || trace.gap.hasGaps || trace.violations.length > 0) && (
