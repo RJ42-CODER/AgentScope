@@ -56,3 +56,9 @@
   box-shadow: 0 2px 6px rgba(9, 10, 14, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.22);
 }
 .metal-chrome-btn:hover:not(:disabled) { filter: brightness(1.16); }
+.badge-pos { border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.12); color: #065f46; }
+.badge-warn { border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.14); color: #92400e; }
+.badge-neg { border-color: rgba(244, 63, 94, 0.38); background: rgba(244, 63, 94, 0.12); color: #9f1239; }
+[data-theme='obsidian'] .badge-pos, .dark-surface .badge-pos { color: #6ee7b7; }
+[data-theme='obsidian'] .badge-warn, .dark-surface .badge-warn { color: #fcd34d; }
+[data-theme='obsidian'] .badge-neg, .dark-surface .badge-neg { color: #fda4af; }
