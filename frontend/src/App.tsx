@@ -26,6 +26,7 @@ const FILTER_TESTS: Record<TraceFilter, (t: Trace) => boolean> = {
   Unknown: isUnknown,
 }
 
+/** Root AgentScope shell managing views, 10s live polling, QA actions, and theme state. */
 export default function App() {
   const [view, setView] = useState<View>('Overview')
   const [theme, setTheme] = useState<'platinum' | 'obsidian'>('platinum')
@@ -42,10 +43,12 @@ export default function App() {
   const [toast, setToast] = useState<ToastItem | null>(null)
   const [drawerMsg, setDrawerMsg] = useState<{ id: string; text: string } | null>(null)
 
+  // Poll backend traces/metrics every 10s; retain Golden Demo fallback when offline.
   useEffect(() => {
     document.documentElement.dataset.theme = theme === 'obsidian' ? 'obsidian' : ''
   }, [theme])
 
+  // Poll backend traces/metrics every 10s; retain Golden Demo fallback when offline.
   useEffect(() => {
     const controller = new AbortController()
     async function sync() {
@@ -64,6 +67,7 @@ export default function App() {
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [refreshTick])
 
+  // Poll backend traces/metrics every 10s; retain Golden Demo fallback when offline.
   useEffect(() => {
     if (!toast) return
     const t = window.setTimeout(() => setToast(null), 5000)
@@ -72,16 +76,19 @@ export default function App() {
 
   function switchView(next: View) { setView(next); setFilter('All traces'); setQuery('') }
 
+  /** Prepend or update a trace from Live Demo so Trace Explorer stays synchronized. */
   function handleRecordTrace(newTrace: Trace) {
     setTraces(prev => [newTrace, ...prev.filter(t => t.id !== newTrace.id)])
   }
 
+  /** Apply a manual Human QA PASS/FAIL override without waiting for backend round-trip. */
   function handleMarkQA(id: string, verdict: 'PASS' | 'FAIL') {
     setTraces(prev => prev.map(t => (t.id === id ? { ...t, qaOverride: verdict, overall: verdict } : t)))
     setDrawerMsg({ id, text: `Marked ${verdict} by Human QA.` })
     setToast({ kind: verdict === 'PASS' ? 'success' : 'info', message: `Trace ${id} marked as ${verdict}.` })
   }
 
+  /** Re-run guardrail assessment via /replay when live, or simulate replay locally offline. */
   async function handleReplay(id: string) {
     if (busyId) return
     setBusyId(id)
@@ -106,6 +113,7 @@ export default function App() {
     }
   }
 
+  /** Refresh live traces or safely parse uploaded JSON locally when backend is offline. */
   function handleImported(rawContent?: string, fileName?: string) {
     setImportOpen(false)
     if (isLive || !rawContent) {

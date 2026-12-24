@@ -27,6 +27,7 @@ const INITIAL_STAGES: WaterfallStage[] = [
 
 const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 
+/** Split-screen Customer Support chat (left) paired with AgentScope Observability (right). */
 export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onMarkFail, onReplay, busyId, onNotify }: Props) {
   const [mode, setMode] = useState<'live' | 'replay'>(backendOnline ? 'live' : 'replay')
   const [input, setInput] = useState('')
@@ -49,6 +50,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     setStages(prev => prev.map(s => (s.key === key ? { ...s, ...patch } : s)))
   }
 
+  /** Deduplicate Slack alerts per trace_id and dispatch via backend only in Live Mode. */
   function evaluateSlack(t: Trace, simulated: boolean, alreadySent: boolean) {
     const isCritical = hasStatus(t, /FALSE CLAIM|ROLE DRIFT|RULE VIOLATION/) || isUnknown(t)
     if (!isCritical || alertedIds.current.has(t.id)) { setSlack({ state: 'idle' }); return }
@@ -70,6 +72,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
       .catch(() => setSlack({ state: 'unavailable', category, severity, summary, timestamp: ts }))
   }
 
+  /** Execute one support turn with consistent trace_id across chat, waterfall, and evaluation. */
   async function runTurn(text: string, forcedScenarioId?: string) {
     const clean = text.trim()
     if (!clean || typing) return
@@ -81,6 +84,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     setMessages(prev => [...prev, { id: `c_${traceId}`, role: 'customer', text: clean, timestamp: ts, traceId, simulated: isSim }])
     setStages(INITIAL_STAGES.map(s => (s.key === 'query' ? { ...s, status: 'pass', timestamp: ts, detail: clean } : s.key === 'agent' ? { ...s, status: 'running', timestamp: ts } : s)))
 
+    // In Replay Backup mode, step through progressive waterfall stages using deterministic scenarios.
     if (isSim) {
       const scenario = REPLAY_SCENARIOS.find(s => s.id === forcedScenarioId) ?? matchReplayScenario(clean)
       const simTrace = buildSimulatedTrace(scenario, clean, traceId)
@@ -107,6 +111,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
       return
     }
 
+    // In Live Mode, call FastAPI /chat and normalize the returned execution trace.
     try {
       const res = obj(await sendAgentChat(clean, traceId))
       const normalized = normalizeTrace(res.trace ?? { ...res, trace_id: traceId, user_query: clean })

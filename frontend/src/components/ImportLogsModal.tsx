@@ -12,6 +12,7 @@ type Props = {
 const MAX_BYTES = 2 * 1024 * 1024
 const VALID_EXT = /\.(json|csv|txt)$/i
 
+/** Modal for drag-and-drop log ingestion (.json/.csv/.txt) and raw JSON evaluation. */
 export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
   const [file, setFile] = useState<File | null>(null)
   const [jsonText, setJsonText] = useState('')
@@ -23,6 +24,7 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
 
   useEffect(() => { const d = dialogRef.current; d?.showModal(); return () => d?.close() }, [])
 
+  /** Validate extension and 2 MB cap client-side before sending to /ingest. */
   function pickFile(next?: File) {
     if (!next) return
     if (!VALID_EXT.test(next.name)) { setError('Unsupported format. Choose a .json, .csv, or .txt file.'); return }
@@ -30,6 +32,7 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
     setError(''); setJsonText(''); setFile(next)
   }
 
+  /** Submit either the chosen file or validated pasted JSON inside try/catch. */
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
     if (busy) return

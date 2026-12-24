@@ -2,6 +2,7 @@ import { Icon, type IconName } from './Icons'
 
 export type MetricCard = { name: string; icon: IconName; value: string; note: string }
 
+/** Five-card KPI strip summarizing traces, verified passes, false claims, gaps, and latency. */
 export function OverviewCards({ cards }: { cards: MetricCard[] }) {
   return (
     <section aria-label="Reliability metrics" className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">

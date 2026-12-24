@@ -1,6 +1,7 @@
 import { asText, type Trace } from '../api/client'
 import { StatusBadge } from './StatusBadge'
 
+/** Side-by-side comparison contrasting actual tool output against the agent reply. */
 export function TruthClaimDiffCard({ trace }: { trace: Trace }) {
   const evidence = trace.tools.map(t => ({ name: t.name, status: t.status, result: t.output }))
   const truthStatus = trace.pillars[0]?.status || trace.overall

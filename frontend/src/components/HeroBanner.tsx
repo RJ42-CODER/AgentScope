@@ -1,5 +1,6 @@
 import { Icon } from './Icons'
 
+/** Geometric metallic mesh backdrop rendered inside the Overview hero banner. */
 function OrbitMesh() {
   return (
     <svg aria-hidden="true" className="pointer-events-none absolute inset-y-0 right-0 h-full w-[56%] min-w-[440px] max-w-[680px] opacity-40 sm:opacity-95" viewBox="0 0 650 230" preserveAspectRatio="xMaxYMid slice">
@@ -28,6 +29,7 @@ function OrbitMesh() {
   )
 }
 
+/** Obsidian metallic hero banner introducing the AgentScope observability workspace. */
 export function HeroBanner({ modeLabel }: { modeLabel: string }) {
   return (
     <section className="relative isolate min-h-[212px] overflow-hidden rounded-[20px] border border-[#333742] bg-[linear-gradient(118deg,#0c0d11_6%,#161820_58%,#252934)] p-6 text-white shadow-[0_8px_24px_rgba(9,10,14,0.22),inset_0_1px_0_rgba(255,255,255,0.16)] sm:px-8 sm:py-7">
