@@ -13,7 +13,16 @@ type Props = {
 
 /** Filterable interaction trace table displaying 4-pillar verdict pills per row. */
 export function TraceTable({ traces, filter, onFilter, query, onQuery, onSelect, hideVerifiedFilter, heading = 'Interaction traces', subtitle = 'Click any trace to inspect execution waterfall, tool evidence, and verdicts.' }: Props) {
+  // Hide the Verified filter inside Human QA where only flagged/unknown cases appear.
   const filters = hideVerifiedFilter ? TRACE_FILTERS.filter(f => f !== 'Verified') : TRACE_FILTERS
+
+  const safeSelect = (id: string) => {
+    try {
+      onSelect(id)
+    } catch {
+      // Prevent broken selection callbacks from crashing table navigation.
+    }
+  }
 
   return (
     <section className="metal-panel min-w-0 overflow-hidden rounded-[18px]" aria-label={heading}>
@@ -61,9 +70,9 @@ export function TraceTable({ traces, filter, onFilter, query, onQuery, onSelect,
           </thead>
           <tbody className="divide-y divide-[var(--metal-border)]">
             {traces.map(t => (
-              <tr key={t.id} onClick={() => onSelect(t.id)} className="cursor-pointer align-top transition hover:bg-[var(--metal-elevated)]/75">
+              <tr key={t.id} onClick={() => safeSelect(t.id)} className="cursor-pointer align-top transition hover:bg-[var(--metal-elevated)]/75">
                 <td className="py-3 pr-2 pl-5">
-                  <button type="button" onClick={e => { e.stopPropagation(); onSelect(t.id) }} className="flex w-full min-w-0 flex-col text-left">
+                  <button type="button" onClick={e => { e.stopPropagation(); safeSelect(t.id) }} className="flex w-full min-w-0 flex-col text-left">
                     <span className="flex items-center gap-2 font-mono text-xs font-semibold underline decoration-[var(--metal-border)] underline-offset-4">
                       {t.id}
                       {t.qaOverride && <StatusBadge value={`QA ${t.qaOverride}`} />}
