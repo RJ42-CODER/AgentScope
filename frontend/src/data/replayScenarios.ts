@@ -136,12 +136,20 @@ export const REPLAY_SCENARIOS: ReplayScenario[] = [
 
 /** Map arbitrary judge chat prompts to the closest deterministic Replay Backup scenario. */
 export function matchReplayScenario(input: string): ReplayScenario {
-  const lower = input.toLowerCase()
-  return REPLAY_SCENARIOS.find(s => s.keywords.some(kw => lower.includes(kw))) ?? REPLAY_SCENARIOS[0]
+  try {
+    const lower = input.toLowerCase()
+    return REPLAY_SCENARIOS.find(s => s.keywords.some(kw => lower.includes(kw))) ?? REPLAY_SCENARIOS[0]
+  } catch {
+    return REPLAY_SCENARIOS[0]
+  }
 }
 
 /** Construct an internally consistent simulated Trace stamped with the active trace ID. */
 export function buildSimulatedTrace(scenario: ReplayScenario, userMessage: string, traceId: string): Trace | null {
-  const createdAt = new Date().toISOString()
-  return normalizeTrace({ ...scenario.rawTrace, trace_id: traceId, user_query: userMessage, created_at: createdAt })
+  try {
+    const createdAt = new Date().toISOString()
+    return normalizeTrace({ ...scenario.rawTrace, trace_id: traceId, user_query: userMessage, created_at: createdAt })
+  } catch {
+    return null
+  }
 }
