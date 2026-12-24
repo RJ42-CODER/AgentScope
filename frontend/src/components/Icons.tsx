@@ -25,9 +25,11 @@ export type IconName = keyof typeof paths
 
 /** Render a crisp stroke-based icon sized consistently across buttons and headers. */
 export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
+  // Look up path safely so an unknown icon key never throws during render.
+  const d = (() => { try { return paths[name] ?? paths.activity } catch { return paths.activity } })()
   return (
     <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="shrink-0">
-      <path d={paths[name]} />
+      <path d={d} />
     </svg>
   )
 }
