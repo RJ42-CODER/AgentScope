@@ -20,6 +20,7 @@ from backend.adapter import GROQ_CHAT_URL, adapt_traces_with_raw
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
     DuplicateTraceError,
+    count_customer_past_failures,
     get_customer_history,
     get_metrics_summary,
     get_trace,
@@ -33,6 +34,7 @@ from backend.database import (
 )
 from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace, fence_untrusted_text
+from engine.sentiment import analyze_sentiment_and_triage
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
 CHAT_TIMEOUT_SECONDS = 10.0
@@ -153,6 +155,55 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+_TRIAGE_KEYS: tuple[str, ...] = (
+    "sentiment",
+    "sentiment_score",
+    "priority",
+    "escalate_to_human",
+    "triage_reason",
+)
+
+
+def _attach_triage(norm_dict: dict[str, Any], past_failures: int) -> dict[str, Any]:
+    """Evaluate a canonical trace and attach deterministic sentiment/triage fields."""
+    validated = EvaluationResult(**evaluate_trace(norm_dict))
+    verdict = validated.model_dump()
+    try:
+        triage = analyze_sentiment_and_triage(
+            str(norm_dict.get("user_query") or ""),
+            validated.overall_status,
+            past_failures,
+        )
+    except Exception:
+        raise HTTPException(status_code=500, detail="Sentiment triage failed.") from None
+
+    for key in _TRIAGE_KEYS:
+        if key not in triage:
+            raise HTTPException(status_code=500, detail="Incomplete sentiment triage output.")
+        verdict[key] = triage[key]
+    return verdict
+
+
+def _extract_ingest_customer_key(
+    raw_rec: dict[str, Any], norm_rec: dict[str, Any]
+) -> str | None:
+    """Resolve customer_key from explicit raw or metadata customer identifiers."""
+    meta = norm_rec.get("metadata") if isinstance(norm_rec.get("metadata"), dict) else {}
+    unmapped = (
+        meta.get("unmapped_fields") if isinstance(meta.get("unmapped_fields"), dict) else {}
+    )
+    cid = raw_rec.get("customer_id") or meta.get("customer_id") or unmapped.get("customer_id")
+    cemail = (
+        raw_rec.get("customer_email")
+        or meta.get("customer_email")
+        or unmapped.get("customer_email")
+    )
+    return resolve_customer_key(
+        cid if isinstance(cid, str) else None,
+        cemail if isinstance(cemail, str) else None,
+    )
+
+
 async def _extract_upload(
     request: Request, file: UploadFile | None
 ) -> tuple[str, bytes]:
@@ -225,12 +276,25 @@ def create_app() -> FastAPI:
             trace_id = str(uuid.uuid4()) if id_generated else existing_id.strip()
             norm_rec["trace_id"] = trace_id
 
-            verdict = evaluate_trace(norm_rec)
+            customer_key = _extract_ingest_customer_key(raw_rec, norm_rec)
+            try:
+                past_failures = (
+                    count_customer_past_failures(customer_key)
+                    if customer_key is not None
+                    else 0
+                )
+            except sqlite3.Error:
+                raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+            verdict = _attach_triage(norm_rec, past_failures)
             batch_rows.append({
                 "trace_id": trace_id,
                 "raw_json": raw_rec,
                 "normalized_json": norm_rec,
                 "verdict_json": verdict,
+                "customer_key": customer_key,
+                "user_message": norm_rec.get("user_query") or "",
+                "agent_response": norm_rec.get("agent_response") or "",
             })
             summary_results.append({
                 "trace_id": trace_id,
@@ -238,6 +302,7 @@ def create_app() -> FastAPI:
                 "verdicts": verdict["verdicts"],
                 "reasons": verdict["reasons"],
                 "id_generated": id_generated,
+                **{k: verdict[k] for k in _TRIAGE_KEYS},
             })
 
         try:
@@ -344,6 +409,9 @@ def create_app() -> FastAPI:
             history = (
                 get_customer_history(customer_key, limit=5) if customer_key is not None else []
             )
+            past_failures = (
+                count_customer_past_failures(customer_key) if customer_key is not None else 0
+            )
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database read failed.") from None
 
@@ -363,7 +431,7 @@ def create_app() -> FastAPI:
             },
         )
         norm_dict = canonical.model_dump()
-        verdict = EvaluationResult(**evaluate_trace(norm_dict)).model_dump()
+        verdict = _attach_triage(norm_dict, past_failures)
 
         try:
             stored = insert_trace(trace_id, norm_dict, norm_dict, verdict_json=verdict)
@@ -378,6 +446,7 @@ def create_app() -> FastAPI:
             "trace_id": trace_id,
             "agent_response": agent_response,
             "trace": stored,
+            **{k: verdict[k] for k in _TRIAGE_KEYS},
         }
 
     return application

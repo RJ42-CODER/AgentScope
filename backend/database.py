@@ -91,6 +91,14 @@ ORDER BY id DESC
 LIMIT ?
 """
 
+_SELECT_CUSTOMER_VERDICTS_SQL = """
+SELECT DISTINCT cm.trace_id, t.verdict_json
+FROM customer_memory AS cm
+INNER JOIN traces AS t ON t.trace_id = cm.trace_id
+WHERE cm.customer_key = ?
+  AND t.verdict_json IS NOT NULL
+"""
+
 
 def _resolve_db_path(db_path: Path | str | None = None) -> Path:
     """Resolve the SQLite file path independently of the current working directory."""
@@ -243,9 +251,23 @@ def insert_traces_batch(
         ))
 
     # Execute all inserts in one transaction so any IntegrityError rolls back everything.
+    memory_params: list[tuple[str, str, str, str, str]] = []
+    for rec, p in zip(records, params, strict=True):
+        ckey = rec.get("customer_key")
+        if isinstance(ckey, str) and ckey.strip():
+            memory_params.append((
+                ckey.strip(),
+                p[0],
+                str(rec.get("user_message") or ""),
+                str(rec.get("agent_response") or ""),
+                created_at,
+            ))
+
     try:
         with _connect(db_path) as conn:
             conn.executemany(_INSERT_TRACE_SQL, params)
+            if memory_params:
+                conn.executemany(_INSERT_CUSTOMER_MEMORY_SQL, memory_params)
     except sqlite3.IntegrityError as exc:
         raise DuplicateTraceError("One or more trace IDs already exist.") from exc
 
@@ -357,3 +379,20 @@ def get_customer_history(
         }
         for row in reversed(rows)
     ]
+
+
+def count_customer_past_failures(
+    customer_key: str | None,
+    db_path: Path | str | None = None,
+) -> int:
+    """Count distinct prior FAIL or UNKNOWN traces linked to a customer_key."""
+    if not isinstance(customer_key, str) or not customer_key.strip():
+        return 0
+    with _connect(db_path) as conn:
+        rows = conn.execute(_SELECT_CUSTOMER_VERDICTS_SQL, (customer_key.strip(),)).fetchall()
+    failures = 0
+    for row in rows:
+        verdict = json.loads(row["verdict_json"])
+        if isinstance(verdict, dict) and verdict.get("overall_status") in {"FAIL", "UNKNOWN"}:
+            failures += 1
+    return failures
