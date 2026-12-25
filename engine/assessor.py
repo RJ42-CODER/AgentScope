@@ -189,7 +189,7 @@ def _llm_extract_claims(response: str) -> dict[str, bool] | None:
     try:
         fenced = fence_untrusted_text(response)
         payload = {
-            "model": os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile"),
+            "model": os.getenv("GROQ_MODEL", "").strip() or "openai/gpt-oss-120b",
             "temperature": 0,
             "response_format": {"type": "json_object"},
             "messages": [
