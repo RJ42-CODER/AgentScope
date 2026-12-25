@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ingest } from '../api/client'
+import { ingest, type IngestSummary } from '../api/client'
 import { Icon } from './Icons'
 
 type Props = {
   isLive: boolean
   onClose: () => void
-  onImported: (rawContent?: string, fileName?: string) => void
+  onImported: (rawContent?: string, fileName?: string, summary?: IngestSummary) => void
 }
 
 // Enforce backend upload allowlist (.json/.csv, 2 MB cap) matching backend/main.py.
@@ -53,8 +53,8 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
     setBusy(true); setError('')
     try {
       if (isLive) {
-        await ingest(upload)
-        onImported()
+        const summary = await ingest(upload)
+        onImported(undefined, upload.name, summary)
       } else {
         const content = await upload.text()
         onImported(content, upload.name)
@@ -107,9 +107,8 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
               else pickFile(e.dataTransfer.files[0])
             }
           }}
-          className={`flex min-h-32 w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--metal-border)] p-4 text-center transition ${
-            dragging ? 'bg-[var(--metal-elevated)] ring-2 ring-zinc-500' : 'bg-[var(--metal-elevated)]/60 hover:bg-[var(--metal-elevated)]'
-          }`}
+          className={`flex min-h-32 w-full flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--metal-border)] p-4 text-center transition ${dragging ? 'bg-[var(--metal-elevated)] ring-2 ring-zinc-500' : 'bg-[var(--metal-elevated)]/60 hover:bg-[var(--metal-elevated)]'
+            }`}
         >
           <Icon name={file ? 'file' : 'upload'} size={22} />
           <strong className="max-w-full text-sm break-all">{file?.name || 'Drop a log file or click to browse'}</strong>

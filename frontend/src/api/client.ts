@@ -10,6 +10,7 @@ export type TriageInfo = {
 }
 export type Trace = {
   id: string; sessionId?: string; orderId?: string
+  agentVersion?: string; caseId?: string
   query: string; response: string; latency?: number
   tokens?: { prompt?: number; completion?: number; total?: number }
   cost: string; created: string; overall: string; pillars: Pillar[]; tools: ToolCall[]
@@ -153,8 +154,12 @@ export function normalizeTrace(input: unknown): Trace | null {
   }) : []
   const meta = obj(rec.metadata)
   const { sessionId, orderId } = extractJourneyIds(rec, raw, meta, tools)
+  const rawVersion = pick(rec, 'agent_version') ?? pick(raw, 'agent_version') ?? pick(v, 'agent_version') ?? pick(meta, 'agent_version')
+  const rawCase = pick(rec, 'case_id') ?? pick(raw, 'case_id') ?? pick(v, 'case_id') ?? pick(meta, 'case_id')
+  const agentVersion = rawVersion != null && String(rawVersion).trim() ? String(rawVersion).trim() : undefined
+  const caseId = rawCase != null && String(rawCase).trim() ? String(rawCase).trim() : undefined
   return {
-    id: String(id), sessionId, orderId,
+    id: String(id), sessionId, orderId, agentVersion, caseId,
     query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
     latency: asNum(rec.latency_ms), tokens: parseTokens(rec.tokens), cost: asText(pick(rec, 'cost', 'cost_usd') ?? pick(meta, 'cost', 'cost_usd'), '—'),
     created: asText(pick(rec, 'created_at', 'timestamp'), ''), overall: normStatus(pick(v, 'overall_status', 'overall_verdict', 'overall', 'status') ?? pick(rec, 'overall_status')),
@@ -184,7 +189,11 @@ export async function getMetrics(signal?: AbortSignal): Promise<Dict> {
   const res = obj(await request('/metrics', {}, signal))
   return obj(pick(res, 'metrics', 'data') ?? res)
 }
-export function ingest(file: File) { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
+export type IngestSummary = {
+  total_received?: number; ingested?: number; duplicates?: number; malformed?: number
+  duplicate_ids?: string[]; malformed_details?: Dict[]
+}
+export function ingest(file: File): Promise<IngestSummary> { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
 export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
 export function sendAgentChat(
   message: string, traceId: string, customerId?: string, customerEmail?: string, signal?: AbortSignal,

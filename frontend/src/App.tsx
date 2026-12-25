@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getMetrics, getTraces, hasStatus, isUnknown, isVerified, normalizeTrace, replay, requiresQA, type Dict, type Trace } from './api/client'
+import { getMetrics, getTraces, hasStatus, isUnknown, isVerified, normalizeTrace, replay, requiresQA, type Dict, type IngestSummary, type Trace } from './api/client'
 import { Icon } from './components/Icons'
 import { ImportLogsModal } from './components/ImportLogsModal'
 import { Sidebar, type NavView } from './components/Sidebar'
@@ -109,9 +109,22 @@ export default function App() {
   }
 
   /** Refresh live traces or safely parse uploaded JSON locally when backend is offline. */
-  function handleImported(rawContent?: string, fileName?: string) {
+  function handleImported(rawContent?: string, fileName?: string, summary?: IngestSummary) {
     setImportOpen(false)
-    if (isLive || !rawContent) { setRefreshTick(n => n + 1); setToast({ kind: 'success', message: 'Logs ingested. Refreshing traces.' }); return }
+    if (isLive || !rawContent) {
+      setRefreshTick(n => n + 1)
+      if (summary && typeof summary.ingested === 'number') {
+        const dup = summary.duplicates ?? 0
+        const bad = summary.malformed ?? 0
+        setToast({
+          kind: dup > 0 || bad > 0 ? 'info' : 'success',
+          message: `Ingested: ${summary.ingested} · Duplicates flagged: ${dup} · Malformed: ${bad}`,
+        })
+      } else {
+        setToast({ kind: 'success', message: 'Logs ingested. Refreshing traces.' })
+      }
+      return
+    }
     try {
       const parsed = JSON.parse(rawContent)
       const list = Array.isArray(parsed) ? parsed : [parsed]
