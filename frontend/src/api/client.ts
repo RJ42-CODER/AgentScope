@@ -193,6 +193,37 @@ export type IngestSummary = {
   total_received?: number; ingested?: number; duplicates?: number; malformed?: number
   duplicate_ids?: string[]; malformed_details?: Dict[]
 }
+export type CompareMetrics = {
+  total_sessions: number
+  task_completion_rate: number | null
+  escalation_rate: number | null
+  tool_failure_rate: number | null
+  avg_latency_ms: number | null
+  total_tokens: number | null
+  avg_tokens: number | null
+  estimated_cost_usd: number | null
+}
+export type MatchedCase = {
+  case_id: string; match_source: 'case_id' | 'user_query'
+  v1_trace_id: string; v2_trace_id: string
+  v1_verdict: string; v2_verdict: string
+  status: 'IMPROVEMENT' | 'REGRESSION' | 'UNCHANGED'
+}
+export type CompareResponse = {
+  versions: string[]; v1: string | null; v2: string | null
+  metrics: { v1: CompareMetrics; v2: CompareMetrics } | null
+  deltas: Record<keyof CompareMetrics, number | null> | null
+  matched_cases: MatchedCase[]
+  summary: { total_matched: number; improvements: number; regressions: number; unchanged: number }
+}
+/** Fetch side-by-side agent version comparison metrics and matched cases from /compare. */
+export function getCompare(v1?: string, v2?: string, signal?: AbortSignal): Promise<CompareResponse> {
+  const params = new URLSearchParams()
+  if (v1) params.set('v1', v1)
+  if (v2) params.set('v2', v2)
+  const qs = params.toString()
+  return request(`/compare${qs ? `?${qs}` : ''}`, {}, signal)
+}
 export function ingest(file: File): Promise<IngestSummary> { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
 export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
 export function sendAgentChat(

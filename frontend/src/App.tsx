@@ -7,6 +7,7 @@ import { Toast, type ToastItem } from './components/Toast'
 import { TraceInspectorDrawer } from './components/TraceInspectorDrawer'
 import { TraceTable, type TraceFilter } from './components/TraceTable'
 import { DEMO_TRACES } from './data/mockTraces'
+import { Compare } from './pages/Compare'
 import { Dashboard } from './pages/Dashboard'
 import { HumanQAQueue } from './pages/HumanQAQueue'
 import { LiveDemo } from './pages/LiveDemo'
@@ -177,6 +178,7 @@ export default function App() {
               <TraceTable traces={filteredAll} filter={filter} onFilter={setFilter} query={query} onQuery={setQuery} onSelect={setSelectedId} />
             </div>
           )}
+          {view === 'Compare' && <Compare isLive={isLive} refreshTick={refreshTick} onSelectTrace={setSelectedId} />}
           {view === 'Human QA' && <HumanQAQueue qaTraces={qaTraces} reviewedTraces={reviewedTraces} onSelect={setSelectedId} onMarkPass={id => handleMarkQA(id, 'PASS')} onMarkFail={id => handleMarkQA(id, 'FAIL')} onReplay={handleReplay} busyId={busyId} />}
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--metal-border)] pt-3 text-xs text-[var(--metal-muted)]">
             <span>{isLive ? 'Connected to FastAPI backend' : 'Running with Golden Demo dataset (start FastAPI on :8000 for live mode)'}</span>
