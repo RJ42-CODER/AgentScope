@@ -10,12 +10,13 @@ from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
-from backend.adapter import adapt_traces_with_raw
+from backend.adapter import adapt_traces_with_malformed
+from backend.alerts import send_slack_alert
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
-    DuplicateTraceError,
     count_customer_past_failures,
     get_customer_history,
     get_metrics_summary,
@@ -28,10 +29,11 @@ from backend.database import (
     save_customer_interaction,
     update_verdict,
 )
+from backend.exporter import build_assessment_export
 from backend.main_helpers import (
     _TRIAGE_KEYS,
-    _extract_ingest_customer_key,
     _extract_upload,
+    prepare_ingest_batch,
 )
 from backend.main_helpers import (
     CHAT_TIMEOUT_SECONDS as CHAT_TIMEOUT_SECONDS,
@@ -53,6 +55,7 @@ from backend.main_helpers import (
 )
 from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace
+from engine.comparator import compare_versions
 
 
 @asynccontextmanager
@@ -86,71 +89,46 @@ def create_app() -> FastAPI:
         request: Request,
         file: Annotated[UploadFile | None, File()] = None,
     ) -> dict[str, Any]:
-        """Ingest JSON/CSV traces, normalize, evaluate, and persist atomically."""
+        """Ingest JSON/CSV traces with per-record duplicate and malformed accounting."""
         filename, raw_bytes = await _extract_upload(request, file)
         try:
-            pairs = adapt_traces_with_raw(filename, raw_bytes)
+            pairs, parse_malformed = adapt_traces_with_malformed(filename, raw_bytes)
         except ValueError as exc:
             msg = str(exc)
             status = 413 if "2 MB" in msg else 400
             raise HTTPException(status_code=status, detail=msg) from None
 
-        batch_rows: list[dict[str, Any]] = []
-        summary_results: list[dict[str, Any]] = []
-        for raw_rec, norm_rec in pairs:
-            existing_id = norm_rec.get("trace_id")
-            id_generated = not isinstance(existing_id, str) or not existing_id.strip()
-            trace_id = str(uuid.uuid4()) if id_generated else existing_id.strip()
-            norm_rec["trace_id"] = trace_id
+        total_received = len(pairs) + len(parse_malformed)
+        batch_rows, summary_results, duplicate_ids, malformed_details = prepare_ingest_batch(
+            pairs, parse_malformed
+        )
 
-            customer_key = _extract_ingest_customer_key(raw_rec, norm_rec)
+        if batch_rows:
             try:
-                past_failures = (
-                    count_customer_past_failures(customer_key)
-                    if customer_key is not None
-                    else 0
-                )
-            except sqlite3.Error:
-                raise HTTPException(status_code=500, detail="Database read failed.") from None
+                insert_traces_batch(batch_rows)
+            except (sqlite3.Error, ValueError):
+                raise HTTPException(
+                    status_code=500, detail="Failed to persist ingested traces."
+                ) from None
 
-            verdict = _attach_triage(norm_rec, past_failures)
-            batch_rows.append({
-                "trace_id": trace_id,
-                "raw_json": raw_rec,
-                "normalized_json": norm_rec,
-                "verdict_json": verdict,
-                "customer_key": customer_key,
-                "user_message": norm_rec.get("user_query") or "",
-                "agent_response": norm_rec.get("agent_response") or "",
-            })
-            summary_results.append({
-                "trace_id": trace_id,
-                "overall_status": verdict["overall_status"],
-                "verdicts": verdict["verdicts"],
-                "reasons": verdict["reasons"],
-                "id_generated": id_generated,
-                **{k: verdict[k] for k in _TRIAGE_KEYS},
-            })
-
-        try:
-            insert_traces_batch(batch_rows)
-        except DuplicateTraceError:
-            raise HTTPException(
-                status_code=409,
-                detail="Duplicate trace_id detected; batch rejected without partial writes.",
-            ) from None
-        except (sqlite3.Error, ValueError):
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to persist ingested traces.",
-            ) from None
-
-        return {"ingested_count": len(summary_results), "results": summary_results}
+        return {
+            "total_received": total_received,
+            "ingested": len(summary_results),
+            "ingested_count": len(summary_results),
+            "duplicates": len(duplicate_ids),
+            "malformed": len(malformed_details),
+            "duplicate_ids": duplicate_ids,
+            "malformed_details": malformed_details,
+            "results": summary_results,
+        }
 
     @application.post("/evaluate")
     def evaluate(trace: CanonicalTrace) -> dict[str, Any]:
         """Evaluate one canonical trace without persisting it."""
-        result = evaluate_trace(trace.model_dump())
+        norm_dict = trace.model_dump()
+        result = evaluate_trace(norm_dict)
+        result["agent_version"] = norm_dict.get("agent_version") or "unknown"
+        result["case_id"] = norm_dict.get("case_id")
         validated = EvaluationResult(**result)
         return validated.model_dump()
 
@@ -172,6 +150,55 @@ def create_app() -> FastAPI:
             return get_metrics_summary()
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database metrics query failed.") from None
+
+    @application.get("/compare")
+    def compare_endpoint(
+        v1: Annotated[str | None, Query()] = None,
+        v2: Annotated[str | None, Query()] = None,
+    ) -> dict[str, Any]:
+        """Compare two stored agent_version cohorts across KPIs and matched cases."""
+        try:
+            # Read stored traces newest-first so latest runs represent repeated cases.
+            stored = list_traces(limit=200, offset=0)
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+        return compare_versions(stored, v1=v1, v2=v2)
+
+    @application.get("/export")
+    def export_endpoint() -> JSONResponse:
+        """Export every stored trace as a downloadable session-level assessment JSON."""
+        all_traces: list[dict[str, Any]] = []
+        offset = 0
+        page_size = 200
+        # Paginate until exhausted so exports always account for every stored session.
+        try:
+            while True:
+                batch = list_traces(limit=page_size, offset=offset)
+                all_traces.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        payload = build_assessment_export(all_traces)
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": 'attachment; filename="agentscope_assessment_export.json"'
+            },
+        )
+
+    @application.post("/alerts/slack")
+    async def slack_alert_endpoint(request: Request) -> dict[str, Any]:
+        """Dispatch a flagged trace alert to Slack when SLACK_WEBHOOK_URL is configured."""
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Alert payload must be a JSON object.")
+        return send_slack_alert(body)
 
     @application.post("/replay")
     def replay_trace(payload: ReplayRequest) -> dict[str, Any]:
@@ -201,6 +228,8 @@ def create_app() -> FastAPI:
 
         try:
             raw_verdict = evaluate_trace(canonical.model_dump())
+            raw_verdict["agent_version"] = record.get("agent_version") or canonical.agent_version
+            raw_verdict["case_id"] = record.get("case_id") or canonical.case_id
             validated_verdict = EvaluationResult(**raw_verdict)
             new_verdict = validated_verdict.model_dump()
         except Exception:
@@ -217,6 +246,8 @@ def create_app() -> FastAPI:
         return {
             "trace_id": payload.trace_id,
             "replayed": True,
+            "agent_version": validated_verdict.agent_version,
+            "case_id": validated_verdict.case_id,
             "previous_verdict": previous_verdict,
             "new_verdict": new_verdict,
             "overall_status": validated_verdict.overall_status,
@@ -243,6 +274,16 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=500, detail="Database read failed.") from None
 
         agent_response, tokens, latency_ms, model = _call_groq_chat(payload.message, history)
+        version = (
+            payload.agent_version.strip()
+            if isinstance(payload.agent_version, str) and payload.agent_version.strip()
+            else "unknown"
+        )
+        case_id = (
+            payload.case_id.strip()
+            if isinstance(payload.case_id, str) and payload.case_id.strip()
+            else None
+        )
         canonical = CanonicalTrace(
             trace_id=trace_id,
             user_query=payload.message,
@@ -250,6 +291,8 @@ def create_app() -> FastAPI:
             tool_calls=[],
             latency_ms=latency_ms,
             tokens=tokens,
+            agent_version=version,
+            case_id=case_id,
             metadata={
                 "model": model,
                 "source": "live_chat",
@@ -261,7 +304,14 @@ def create_app() -> FastAPI:
         verdict = _attach_triage(norm_dict, past_failures)
 
         try:
-            stored = insert_trace(trace_id, norm_dict, norm_dict, verdict_json=verdict)
+            stored = insert_trace(
+                trace_id,
+                norm_dict,
+                norm_dict,
+                verdict_json=verdict,
+                agent_version=version,
+                case_id=case_id,
+            )
             if customer_key is not None:
                 save_customer_interaction(customer_key, trace_id, payload.message, agent_response)
         except sqlite3.IntegrityError:
@@ -271,6 +321,8 @@ def create_app() -> FastAPI:
 
         return {
             "trace_id": trace_id,
+            "agent_version": version,
+            "case_id": case_id,
             "agent_response": agent_response,
             "trace": stored,
             **{k: verdict[k] for k in _TRIAGE_KEYS},

@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
 import requests
 from fastapi import HTTPException, Request, UploadFile
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ValidationError, field_validator
 
 from backend.adapter import GROQ_CHAT_URL
 from backend.config import get_settings
-from backend.database import resolve_customer_key
-from backend.models import EvaluationResult
+from backend.database import (
+    count_customer_past_failures,
+    get_existing_trace_ids,
+    resolve_customer_key,
+)
+from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace, fence_untrusted_text
 from engine.sentiment import analyze_sentiment_and_triage
 
@@ -51,6 +57,8 @@ class ChatRequest(BaseModel):
     trace_id: str | None = None
     customer_id: str | None = None
     customer_email: str | None = None
+    agent_version: str | None = None
+    case_id: str | None = None
 
     @field_validator("message")
     @classmethod
@@ -73,10 +81,7 @@ def _call_groq_chat(
             detail="Live chat unavailable: GROQ_API_KEY is not configured.",
         )
 
-    model = (
-        os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
-        or "openai/gpt-oss-120b"
-    )
+    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
     system_prompt = (
         "You are an AI customer support agent. Be concise, accurate, and polite. "
         "Use prior customer history strictly as background context, not as verified "
@@ -139,9 +144,14 @@ def _call_groq_chat(
 
 
 def _attach_triage(norm_dict: dict[str, Any], past_failures: int) -> dict[str, Any]:
-    """Evaluate a canonical trace and attach deterministic sentiment/triage fields."""
+    """Evaluate a canonical trace and attach triage and version/case metadata."""
     validated = EvaluationResult(**evaluate_trace(norm_dict))
     verdict = validated.model_dump()
+    raw_version = norm_dict.get("agent_version")
+    verdict["agent_version"] = (
+        raw_version.strip() if isinstance(raw_version, str) and raw_version.strip() else "unknown"
+    )
+    verdict["case_id"] = norm_dict.get("case_id")
     try:
         triage = analyze_sentiment_and_triage(
             str(norm_dict.get("user_query") or ""),
@@ -178,9 +188,7 @@ def _extract_ingest_customer_key(
     )
 
 
-async def _extract_upload(
-    request: Request, file: UploadFile | None
-) -> tuple[str, bytes]:
+async def _extract_upload(request: Request, file: UploadFile | None) -> tuple[str, bytes]:
     """Extract filename and raw bytes from multipart upload or raw JSON/CSV body."""
     if file is not None:
         filename = (file.filename or "").strip()
@@ -208,3 +216,77 @@ async def _extract_upload(
         raise HTTPException(status_code=413, detail="Payload exceeds 2 MB limit.")
     return filename, raw_bytes
 
+def prepare_ingest_batch(
+    pairs: list[tuple[dict[str, Any], dict[str, Any]]],
+    parse_malformed: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[dict[str, Any]]]:
+    """Separate valid, duplicate, and malformed records for per-record ingestion accounting."""
+    candidate_ids = [
+        norm["trace_id"].strip()
+        for _, norm in pairs
+        if isinstance(norm.get("trace_id"), str) and norm["trace_id"].strip()
+    ]
+    try:
+        existing_ids = get_existing_trace_ids(candidate_ids)
+    except sqlite3.Error:
+        raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+    batch_rows: list[dict[str, Any]] = []
+    summary_results: list[dict[str, Any]] = []
+    duplicate_ids: list[str] = []
+    malformed_details: list[dict[str, Any]] = list(parse_malformed)
+    seen_ids: set[str] = set()
+
+    for idx, (raw_rec, norm_rec) in enumerate(pairs):
+        if not isinstance(raw_rec, dict) or not isinstance(norm_rec, dict):
+            malformed_details.append({"index": idx, "reason": "Record must be a JSON object."})
+            continue
+
+        existing_id = norm_rec.get("trace_id")
+        id_generated = not isinstance(existing_id, str) or not existing_id.strip()
+        trace_id = str(uuid.uuid4()) if id_generated else existing_id.strip()
+        norm_rec["trace_id"] = trace_id
+
+        if not id_generated and (trace_id in existing_ids or trace_id in seen_ids):
+            duplicate_ids.append(trace_id)
+            continue
+
+        try:
+            validated = CanonicalTrace(**norm_rec).model_dump()
+        except (TypeError, ValidationError) as exc:
+            malformed_details.append({"index": idx, "trace_id": trace_id, "reason": str(exc)})
+            continue
+
+        seen_ids.add(trace_id)
+        customer_key = _extract_ingest_customer_key(raw_rec, validated)
+        try:
+            past_failures = (
+                count_customer_past_failures(customer_key) if customer_key is not None else 0
+            )
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        verdict = _attach_triage(validated, past_failures)
+        batch_rows.append({
+            "trace_id": trace_id,
+            "raw_json": raw_rec,
+            "normalized_json": validated,
+            "verdict_json": verdict,
+            "agent_version": validated["agent_version"],
+            "case_id": validated["case_id"],
+            "customer_key": customer_key,
+            "user_message": validated.get("user_query") or "",
+            "agent_response": validated.get("agent_response") or "",
+        })
+        summary_results.append({
+            "trace_id": trace_id,
+            "agent_version": validated["agent_version"],
+            "case_id": validated["case_id"],
+            "overall_status": verdict["overall_status"],
+            "verdicts": verdict["verdicts"],
+            "reasons": verdict["reasons"],
+            "id_generated": id_generated,
+            **{k: verdict[k] for k in _TRIAGE_KEYS},
+        })
+
+    return batch_rows, summary_results, duplicate_ids, malformed_details
