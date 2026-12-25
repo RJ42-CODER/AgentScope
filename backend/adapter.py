@@ -30,19 +30,33 @@ CANONICAL_FIELDS: tuple[str, ...] = (
 )
 
 ALIAS_MAP: dict[str, str] = {
+    "userquery": "user_query",
     "msg": "user_query",
     "prompt": "user_query",
+    "usermessage": "user_query",
+    "query": "user_query",
+    "agentresponse": "agent_response",
     "reply": "agent_response",
-    "bot_msg": "agent_response",
+    "botmsg": "agent_response",
+    "response": "agent_response",
+    "assistantmessage": "agent_response",
     "traceid": "trace_id",
     "id": "trace_id",
-    "duration_ms": "latency_ms",
+    "latencyms": "latency_ms",
+    "durationms": "latency_ms",
     "latency": "latency_ms",
     "toolcalls": "tool_calls",
     "tools": "tool_calls",
-    "token_usage": "tokens",
+    "tokenusage": "tokens",
+    "tokens": "tokens",
     "meta": "metadata",
+    "metadata": "metadata",
 }
+
+
+def _normalize_key(key: str) -> str:
+    """Normalize case, spaces, hyphens, and underscores for alias matching."""
+    return re.sub(r"[\s_-]+", "", key.strip()).lower()
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _PHONE_RE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
@@ -246,12 +260,12 @@ def _normalize_record(record: dict[str, Any], groq_map: dict[str, str]) -> dict[
     for key, val in record.items():
         if key in CANONICAL_FIELDS:
             continue
-        lc = key.strip().lower()
-        if lc in ALIAS_MAP:
-            target = ALIAS_MAP[lc]
+        nk = _normalize_key(key)
+        if nk in ALIAS_MAP:
+            target = ALIAS_MAP[nk]
             if out[target] is None:
                 out[target] = _coerce_field(target, val)
-        elif lc == "api_res":
+        elif nk == "apires":
             converted = _convert_api_res(val) if out["tool_calls"] is None else None
             if converted is not None:
                 out["tool_calls"] = converted
@@ -271,8 +285,10 @@ def _normalize_record(record: dict[str, Any], groq_map: dict[str, str]) -> dict[
     return out
 
 
-def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
-    """Validate, parse, and normalize untrusted JSON/CSV trace payloads into canonical dicts."""
+def adapt_traces_with_raw(
+    filename: str, payload: bytes | str
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return (sanitized_raw_record, normalized_record) pairs for ingestion."""
     records = _parse_payload(filename, payload)
     unfamiliar = sorted({
         k
@@ -280,9 +296,14 @@ def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
         for k in rec
         if (
             k not in CANONICAL_FIELDS
-            and k.strip().lower() not in ALIAS_MAP
-            and k.strip().lower() != "api_res"
+            and _normalize_key(k) not in ALIAS_MAP
+            and _normalize_key(k) not in {"apires", "customerid", "customeremail"}
         )
     })
     groq_map = _infer_groq_mapping(unfamiliar, records[0]) if unfamiliar else {}
-    return [_normalize_record(rec, groq_map) for rec in records]
+    return [(rec, _normalize_record(rec, groq_map)) for rec in records]
+
+
+def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
+    """Validate, parse, and normalize untrusted JSON/CSV trace payloads into canonical dicts."""
+    return [norm for _, norm in adapt_traces_with_raw(filename, payload)]
