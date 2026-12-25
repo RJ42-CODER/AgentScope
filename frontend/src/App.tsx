@@ -128,7 +128,11 @@ export default function App() {
   const qaTraces = traces.filter(requiresQA)
   const reviewedTraces = traces.filter(t => Boolean(t.qaOverride))
   const q = query.trim().toLowerCase()
-  const filteredAll = traces.filter(t => FILTER_TESTS[filter](t) && (!q || [t.id, t.query, t.overall, ...t.pillars.map(p => p.status)].some(v => v.toLowerCase().includes(q))))
+  const filteredAll = traces.filter(t =>
+    FILTER_TESTS[filter](t) &&
+    (!q || [t.id, t.sessionId ?? '', t.orderId ?? '', t.query, t.overall, ...t.pillars.map(p => p.status)]
+      .some(v => v.toLowerCase().includes(q))),
+  )
   const selected = traces.find(t => t.id === selectedId)
 
   return (

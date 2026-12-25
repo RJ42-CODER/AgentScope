@@ -9,9 +9,9 @@ export type ChatMessage = {
 }
 
 type Props = {
-  mode: 'live' | 'replay'; messages: ChatMessage[]; input: string; typing: boolean
-  onInput: (val: string) => void; onSend: (text: string, scenarioId?: string) => void
-  onSelectTrace: (id: string) => void
+  mode: 'live' | 'replay'; messages: ChatMessage[]; input: string; customerId: string; typing: boolean
+  onInput: (val: string) => void; onCustomerId: (val: string) => void
+  onSend: (text: string, scenarioId?: string) => void; onSelectTrace: (id: string) => void
 }
 
 const SCENARIO_DOT: Record<string, string> = {
@@ -23,7 +23,7 @@ const SCENARIO_DOT: Record<string, string> = {
 }
 
 /** Theme-aware Customer Support chat panel adapting cleanly to Platinum and Obsidian modes. */
-export function ChatPanel({ mode, messages, input, typing, onInput, onSend, onSelectTrace }: Props) {
+export function ChatPanel({ mode, messages, input, customerId, typing, onInput, onCustomerId, onSend, onSelectTrace }: Props) {
   function handleSubmit(e: FormEvent) {
     e.preventDefault()
     try { onSend(input) } catch { /* Handled by LiveDemo notification state */ }
@@ -39,12 +39,27 @@ export function ChatPanel({ mode, messages, input, typing, onInput, onSend, onSe
           </span>
           <div>
             <p className="font-display text-[15px] font-semibold tracking-tight">AI Customer Support Desk</p>
-            <p className="font-mono text-[11.5px] text-[var(--metal-muted)]">{mode === 'live' ? 'Groq Support Agent · FastAPI /chat' : 'Replay Backup · Deterministic Sim'}</p>
+            <p className="font-mono text-[11.5px] text-[var(--metal-muted)]">{mode === 'live' ? 'AI Support Agent · FastAPI /chat' : 'Replay Backup · Deterministic Sim'}</p>
           </div>
         </div>
         <span className={`rounded-full border px-2.5 py-0.5 font-mono text-[11px] font-semibold uppercase ${mode === 'live' ? 'badge-pos' : 'badge-warn'}`}>
           {mode === 'live' ? 'Live' : 'Replay Backup'}
         </span>
+      </div>
+
+      {/* Optional customer memory identifier passed to POST /chat for repeat-issue triage */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--metal-border)] bg-[var(--metal-elevated)]/40 px-4 py-2 text-xs">
+        <label htmlFor="demo-customer-id" className="font-mono text-[11px] uppercase tracking-wider text-[var(--metal-muted)]">
+          Customer ID
+        </label>
+        <input
+          id="demo-customer-id"
+          value={customerId}
+          onChange={e => onCustomerId(e.target.value)}
+          disabled={typing}
+          placeholder="Optional (e.g. cust_101) for memory"
+          className="min-h-8 flex-1 rounded-lg border border-[var(--metal-border)] bg-[var(--metal-surface)] px-2.5 font-mono text-xs text-[var(--metal-ink)] placeholder:text-[var(--metal-muted)] outline-none focus:border-[var(--accent-cyan)]"
+        />
       </div>
 
       {/* Color-coded scenario chips let judges trigger each failure case in 1 click */}

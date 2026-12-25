@@ -25,6 +25,7 @@ const nowTime = () => new Date().toLocaleTimeString([], { hour: '2-digit', minut
 export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onMarkFail, onReplay, busyId, onNotify }: Props) {
   const [mode, setMode] = useState<'live' | 'replay'>(backendOnline ? 'live' : 'replay')
   const [input, setInput] = useState('')
+  const [customerId, setCustomerId] = useState('cust_demo_01')
   const [typing, setTyping] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([
     { id: 'welcome', role: 'agent', text: 'Hello! I am the AI Support Agent. Ask about an order, refund, invoice, or pick a scenario below—AgentScope will evaluate every response on the right.', timestamp: nowTime() },
@@ -97,7 +98,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
 
     // Live Mode calls FastAPI /chat and updates the observability console from actual response data.
     try {
-      const res = obj(await sendAgentChat(clean, traceId))
+      const res = obj(await sendAgentChat(clean, traceId, customerId))
       const normalized = normalizeTrace(res.trace ?? { ...res, trace_id: traceId, user_query: clean })
       if (!normalized) throw new Error('Invalid trace returned by backend')
       const replyText = normalized.response || String(res.agent_response ?? res.response ?? 'No response returned.')
@@ -131,7 +132,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
           </div>
           <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] p-1" role="group" aria-label="Execution mode">
             <button type="button" onClick={() => setMode('live')} className={`flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-[13px] font-semibold transition ${mode === 'live' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)] hover:text-[var(--metal-ink)]'}`}>
-              <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-500' : 'bg-zinc-400'}`} /> Live Mode (Groq)
+              <span className={`size-2 rounded-full ${backendOnline ? 'bg-emerald-500' : 'bg-zinc-400'}`} /> Live Mode
             </button>
             <button type="button" onClick={() => setMode('replay')} className={`flex min-h-10 items-center gap-2 rounded-lg px-3.5 text-[13px] font-semibold transition ${mode === 'replay' ? 'metal-chrome-btn' : 'text-[var(--metal-muted)] hover:text-[var(--metal-ink)]'}`}>
               <span className="size-2 rounded-full bg-amber-500" /> Replay Backup
@@ -141,7 +142,7 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
       </section>
 
       <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.08fr)]">
-        <ChatPanel mode={mode} messages={messages} input={input} typing={typing} onInput={setInput} onSend={(t, id) => { void runTurn(t, id) }} onSelectTrace={setActiveTraceId} />
+        <ChatPanel mode={mode} messages={messages} input={input} customerId={customerId} typing={typing} onInput={setInput} onCustomerId={setCustomerId} onSend={(t, id) => { void runTurn(t, id) }} onSelectTrace={setActiveTraceId} />
         <LiveObservabilityConsole traceId={activeTraceId} trace={activeTrace} isSimulated={activeSim} stages={stages} slack={slack} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busyId={busyId} />
       </div>
     </div>
