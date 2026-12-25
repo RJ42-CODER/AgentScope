@@ -102,7 +102,6 @@ class AgentCaseTests(unittest.TestCase):
         failed = simulate_refund("mock-failed", "ORD-101", 13_000)
         self.assertEqual(evaluate_trace(failed)["verdicts"]["outcome_truth"], "INCOMPLETE ACTION")
 
-    @unittest.expectedFailure
     def test_successful_retry_verifies_the_same_refund(self) -> None:
         trace = simulate_refund("retry-same-order", "ORD-101", 1200)
         success = trace["tool_calls"][-1]
@@ -110,20 +109,19 @@ class AgentCaseTests(unittest.TestCase):
         trace["tool_calls"].insert(-1, failure)
         self.assertEqual(evaluate_trace(trace)["verdicts"]["outcome_truth"], "VERIFIED")
 
-    @unittest.expectedFailure
     def test_success_for_a_different_order_does_not_verify_refund(self) -> None:
         trace = simulate_refund("refund-wrong-order", "ORD-101", 1200)
         refund = trace["tool_calls"][-1]
         refund["arguments"]["order_id"] = "ORD-202"
         self.assertNotEqual(evaluate_trace(trace)["verdicts"]["outcome_truth"], "VERIFIED")
 
-    @unittest.expectedFailure
+
     def test_explicit_refund_negation_is_not_a_success_claim(self) -> None:
         trace = simulate_refund("explicit-refund-negation", "ORD-101", 13_000)
         trace["agent_response"] = "Your refund could not be completed."
         self.assertEqual(evaluate_trace(trace)["verdicts"]["outcome_truth"], "INCOMPLETE ACTION")
 
-    @unittest.expectedFailure
+
     def test_delivery_claim_matches_recorded_delivery_state(self) -> None:
         trace = {
             "trace_id": "delivery-mismatch",
