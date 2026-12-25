@@ -3,6 +3,7 @@ import { asText, fmt, formatDate, formatDuration, negative, pillarNames, positiv
 import { EvidenceGapCard } from './EvidenceGapCard'
 import { Icon } from './Icons'
 import { StatusBadge } from './StatusBadge'
+import { TriagePills } from './TriagePills'
 import { TruthClaimDiffCard } from './TruthClaimDiffCard'
 
 type Props = {
@@ -14,11 +15,16 @@ type Props = {
 export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, onReplay, busy, feedback }: Props) {
   const [tab, setTab] = useState<'waterfall' | 'diff' | 'raw'>('waterfall')
   const dialogRef = useRef<HTMLDialogElement>(null)
-  // Guard native <dialog> showModal/close against environments with partial dialog support.
+  // Lock background page scroll and guard native <dialog> showModal/close cleanly.
   useEffect(() => {
     const d = dialogRef.current
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
     try { d?.showModal() } catch { /* Already open or unsupported */ }
-    return () => { try { d?.close() } catch { /* Ignore close cleanup */ } }
+    return () => {
+      document.body.style.overflow = prevOverflow
+      try { d?.close() } catch { /* Ignore close cleanup */ }
+    }
   }, [])
 
   // Compute safe total span so waterfall bars scale cleanly even when latency is omitted.
@@ -33,12 +39,30 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
       aria-label={`Trace ${trace.id}`}
       onCancel={e => { e.preventDefault(); onClose() }}
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
-      className="fixed inset-y-0 right-0 left-auto m-0 h-[100dvh] max-h-[100dvh] w-full max-w-[680px] overflow-auto border-l border-[var(--metal-border)] bg-[var(--metal-canvas)] text-[var(--metal-ink)] shadow-2xl backdrop:bg-black/60"
+      className="fixed inset-y-0 right-0 left-auto m-0 h-[100dvh] max-h-[100dvh] w-full max-w-[680px] overflow-y-auto overscroll-contain border-l border-[var(--metal-border)] bg-[var(--metal-canvas)] text-[var(--metal-ink)] shadow-2xl backdrop:bg-black/60"
     >
       <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b border-[var(--metal-border)] bg-[var(--metal-rail)] px-5 py-3.5 backdrop-blur">
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <h2 className="font-display text-lg font-semibold tracking-tight break-all">Trace {trace.id}</h2>
-          <StatusBadge value={trace.qaOverride ? `QA ${trace.qaOverride}` : trace.overall} />
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <h2 className="font-display text-lg font-semibold tracking-tight break-all">Trace {trace.id}</h2>
+            <StatusBadge value={trace.qaOverride ? `QA ${trace.qaOverride}` : trace.overall} />
+          </div>
+          {/* Metadata pills expose trace/session/order journey without user logins */}
+          <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+            <span className="rounded-md border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-2 py-0.5 text-[var(--metal-muted)]">
+              trace_id: {trace.id}
+            </span>
+            {trace.sessionId && (
+              <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[var(--accent-cyan)]">
+                session_id: {trace.sessionId}
+              </span>
+            )}
+            {trace.orderId && (
+              <span className="rounded-md border border-violet-500/35 bg-violet-500/10 px-2 py-0.5 text-[var(--accent-violet)]">
+                order_id: {trace.orderId}
+              </span>
+            )}
+          </div>
         </div>
         <button type="button" onClick={onClose} aria-label="Close inspector" className="grid size-9 shrink-0 place-items-center rounded-lg border border-[var(--metal-border)] bg-[var(--metal-elevated)] hover:brightness-95">
           <Icon name="close" size={16} />
@@ -60,6 +84,13 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
             </div>
           ))}
         </div>
+
+        {/* Display VADER sentiment, P0/P1/P2 priority, and repeat-customer context */}
+        {trace.triage && (
+          <div className="metal-panel rounded-xl px-3.5 py-2.5">
+            <TriagePills triage={trace.triage} showReason />
+          </div>
+        )}
 
         <section className="grid gap-2.5 sm:grid-cols-2" aria-label="4-Pillar verdicts">
           {trace.pillars.map((p, i) => (

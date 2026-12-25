@@ -3,6 +3,7 @@ import { formatDate, formatDuration, hasStatus, isUnknown, pillarNames, type Tra
 import { EvidenceGapCard } from '../components/EvidenceGapCard'
 import { Icon } from '../components/Icons'
 import { StatusBadge } from '../components/StatusBadge'
+import { TriagePills } from '../components/TriagePills'
 
 type Props = {
   qaTraces: Trace[]; reviewedTraces: Trace[]; onSelect: (id: string) => void
@@ -97,6 +98,8 @@ export function HumanQAQueue({ qaTraces, reviewedTraces, onSelect, onMarkPass, o
               <div className="flex flex-wrap gap-1.5">
                 {t.pillars.map((p, i) => p.status && <span key={pillarNames[i]} title={pillarNames[i]}><StatusBadge value={p.status} /></span>)}
               </div>
+
+              <TriagePills triage={t.triage} showReason />
 
               <EvidenceGapCard trace={t} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busy={busyId === t.id} />
             </article>

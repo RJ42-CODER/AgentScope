@@ -54,7 +54,7 @@ export function TraceTable({ traces, filter, onFilter, query, onQuery, onSelect,
         </div>
         <label className="flex min-h-9 min-w-0 flex-[1_1_170px] items-center gap-2 rounded-lg border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-2.5 sm:ml-auto sm:max-w-[240px]">
           <Icon name="search" size={14} />
-          <input value={query} onChange={e => onQuery(e.target.value)} aria-label="Search traces" placeholder="Search ID, query, verdict..." className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--metal-muted)]" />
+          <input value={query} onChange={e => onQuery(e.target.value)} aria-label="Search traces" placeholder="Search trace, session, order..." className="w-full bg-transparent text-sm outline-none placeholder:text-[var(--metal-muted)]" />
         </label>
       </div>
 
@@ -73,9 +73,19 @@ export function TraceTable({ traces, filter, onFilter, query, onQuery, onSelect,
               <tr key={t.id} onClick={() => safeSelect(t.id)} className="cursor-pointer align-top transition hover:bg-[var(--metal-elevated)]/75">
                 <td className="py-3 pr-2 pl-5">
                   <button type="button" onClick={e => { e.stopPropagation(); safeSelect(t.id) }} className="flex w-full min-w-0 flex-col text-left">
-                    <span className="flex items-center gap-2 font-mono text-xs font-semibold underline decoration-[var(--metal-border)] underline-offset-4">
-                      {t.id}
+                    <span className="flex flex-wrap items-center gap-1.5 font-mono text-xs font-semibold">
+                      <span className="underline decoration-[var(--metal-border)] underline-offset-4">{t.id}</span>
                       {t.qaOverride && <StatusBadge value={`QA ${t.qaOverride}`} />}
+                      {t.sessionId && (
+                        <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-cyan)]">
+                          {t.sessionId}
+                        </span>
+                      )}
+                      {t.orderId && (
+                        <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-violet)]">
+                          #{t.orderId}
+                        </span>
+                      )}
                     </span>
                     <span className="mt-1 truncate text-sm text-[var(--metal-muted)]">{t.query || 'Not recorded'}</span>
                   </button>

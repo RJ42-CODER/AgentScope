@@ -2,6 +2,7 @@ import { asText, fmt, formatDuration, pillarNames, requiresQA, type Trace } from
 import { EvidenceGapCard } from './EvidenceGapCard'
 import { Icon } from './Icons'
 import { StatusBadge } from './StatusBadge'
+import { TriagePills } from './TriagePills'
 import { TruthClaimDiffCard } from './TruthClaimDiffCard'
 
 export type WaterfallStage = {
@@ -64,6 +65,16 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
         </div>
         {trace && <StatusBadge value={trace.qaOverride ? `QA ${trace.qaOverride}` : trace.overall} />}
       </div>
+
+      {/* Sentiment & escalation triage summary (P0/P1/P2 + customer memory) */}
+      {trace?.triage && (
+        <div className="rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-3.5 py-2.5">
+          <p className="mb-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--metal-muted)]">
+            Sentiment &amp; Escalation Triage
+          </p>
+          <TriagePills triage={trace.triage} showReason />
+        </div>
+      )}
 
       {/* Slack notification status card (webhook credentials stay strictly on the backend) */}
       {slack.state !== 'idle' && (

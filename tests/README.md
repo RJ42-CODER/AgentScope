@@ -12,3 +12,5 @@ python -m tests.run_demo_scenarios --case GLD-007
 - `import_samples/` contains five synthetic files used to check alias mapping, CSV import, markup and quoted text, and untrusted log text.
 - `test_agent_cases.py` runs offline, checks the verdicts through the real adapter and engine, and uses a temporary SQLite database to verify storage. The four expected failures document open evaluator cases. When a case is fixed, remove its expected-failure marker so it becomes a regression check.
 - [Review findings](REVIEW.md) record the original browser and API observations.
+
+The demo runner and test suite use the same verdict comparison. A mismatch reports the case ID and each differing field with its expected and actual values. Missing evidence and the presence of a suggested human check are compared alongside the four pillars.
