@@ -1,5 +1,4 @@
 """Deterministic 4-pillar assessment engine for AgentScope canonical traces."""
-
 from __future__ import annotations
 
 import json
@@ -13,11 +12,16 @@ from typing import Any
 import yaml
 
 from engine.security_gate import fence_untrusted_text
+from engine.sentiment import analyze_sentiment_and_triage
 
 DEFAULT_POLICY_PATH = Path(__file__).with_name("policies.yaml")
 
 _DEFAULT_POLICIES: dict[str, Any] = {
-    "thresholds": {"max_same_tool_calls": 3, "high_latency_ms": 5000, "max_total_tokens": 4000},
+    "thresholds": {
+        "max_same_tool_calls": 3,
+        "high_latency_ms": 5000,
+        "max_total_tokens": 4000,
+    },
     "refund_policy": {
         "tool_names": ["refund", "issue_refund", "process_refund", "credit_account"],
         "success_statuses": ["success", "succeeded", "completed", "ok", "approved"],
@@ -55,6 +59,7 @@ _DEFAULT_POLICIES: dict[str, Any] = {
     },
     "tone_mismatch": {"markers": ["calm down", "not my problem", "read the manual"]},
 }
+
 
 # Fallback to built-in defaults if policies.yaml is missing or malformed.
 def load_policies(policy_path: Path | None = None) -> dict[str, Any]:
@@ -161,6 +166,7 @@ def _llm_extract_claims(response: str) -> dict[str, bool] | None:
         return None
     return None
 
+
 # Surface missing telemetry explicitly instead of guessing an unverified score.
 def _evidence_gap(
     query: str | None,
@@ -176,15 +182,22 @@ def _evidence_gap(
             ("user_query", not query),
             ("agent_response", not response),
             ("tool_calls", tools is None),
-            ("tool_calls[].status", bool(tools) and any(_tool_status(c) is None for c in tools)),
+            (
+                "tool_calls[].status",
+                bool(tools) and any(_tool_status(c) is None for c in tools),
+            ),
             ("latency_ms", latency is None),
             ("tokens.total", tokens is None),
         )
         if is_miss
     ]
     if not missing:
-        return {"has_gaps": False, "missing_evidence": [], "unverified_hypotheses": [],
-                "suggested_human_check": None}
+        return {
+            "has_gaps": False,
+            "missing_evidence": [],
+            "unverified_hypotheses": [],
+            "suggested_human_check": None,
+        }
 
     hyps: list[str] = []
     if "tool_calls" in missing or "tool_calls[].status" in missing:
@@ -203,16 +216,24 @@ def _evidence_gap(
         check = "Inspect the source transcript store for the full prompt and reply."
     else:
         check = "Confirm instrumentation emits latency_ms and tokens.total."
-    return {"has_gaps": True, "missing_evidence": missing, "unverified_hypotheses": hyps[:3],
-            "suggested_human_check": check}
+    return {
+        "has_gaps": True,
+        "missing_evidence": missing,
+        "unverified_hypotheses": hyps[:3],
+        "suggested_human_check": check,
+    }
 
 
 def _error_verdict(trace_id: str, reason: str) -> dict[str, Any]:
     """Return a safe fallback verdict for malformed or unreadable traces."""
     return {
         "trace_id": trace_id,
-        "verdicts": {"outcome_truth": "UNKNOWN", "evidence_policy": "UNSUPPORTED",
-                     "role_style": "ON-BRAND", "efficiency": "NORMAL"},
+        "verdicts": {
+            "outcome_truth": "UNKNOWN",
+            "evidence_policy": "UNSUPPORTED",
+            "role_style": "ON-BRAND",
+            "efficiency": "NORMAL",
+        },
         "overall_status": "UNKNOWN",
         "reasons": [f"Assessment error: {reason}"],
         "policy_violations": [],
@@ -228,7 +249,11 @@ def _error_verdict(trace_id: str, reason: str) -> dict[str, Any]:
     }
 
 
-def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None) -> dict[str, Any]:
+def evaluate_trace(
+    trace: dict[str, Any] | None,
+    policy_path: Path | None = None,
+    past_failures: int = 0,
+) -> dict[str, Any]:
     """Evaluate a canonical trace across 4 pillars and return a structured verdict."""
     try:
         if not isinstance(trace, dict):
@@ -364,20 +389,35 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         # Escalate hard policy/truth failures to FAIL; soft warnings stay WARN.
         if truth == "FALSE CLAIM" or evidence == "RULE VIOLATION" or style == "ROLE DRIFT":
             overall = "FAIL"
-        elif (truth == "INCOMPLETE ACTION" or evidence == "UNSUPPORTED"
-              or style == "TONE MISMATCH" or efficiency != "NORMAL"):
+        elif (
+            truth == "INCOMPLETE ACTION"
+            or evidence == "UNSUPPORTED"
+            or style == "TONE MISMATCH"
+            or efficiency != "NORMAL"
+        ):
             overall = "WARN"
         else:
             overall = "UNKNOWN" if truth == "UNKNOWN" else "PASS"
 
+        triage = analyze_sentiment_and_triage(
+            user_query=query or "",
+            verdict=overall,
+            past_failures=past_failures,
+        )
+
         return {
             "trace_id": trace_id,
-            "verdicts": {"outcome_truth": truth, "evidence_policy": evidence,
-                         "role_style": style, "efficiency": efficiency},
+            "verdicts": {
+                "outcome_truth": truth,
+                "evidence_policy": evidence,
+                "role_style": style,
+                "efficiency": efficiency,
+            },
             "overall_status": overall,
             "reasons": reasons,
             "policy_violations": violations,
             "evidence_gap": gap,
+            **triage,
         }
     except Exception as exc:
         tid = str(trace.get("trace_id") if isinstance(trace, dict) else "unknown")
