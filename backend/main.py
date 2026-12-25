@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.adapter import adapt_traces_with_malformed
+from backend.alerts import send_slack_alert
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
     count_customer_past_failures,
@@ -187,6 +188,17 @@ def create_app() -> FastAPI:
                 "Content-Disposition": 'attachment; filename="agentscope_assessment_export.json"'
             },
         )
+
+    @application.post("/alerts/slack")
+    async def slack_alert_endpoint(request: Request) -> dict[str, Any]:
+        """Dispatch a flagged trace alert to Slack when SLACK_WEBHOOK_URL is configured."""
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Alert payload must be a JSON object.")
+        return send_slack_alert(body)
 
     @application.post("/replay")
     def replay_trace(payload: ReplayRequest) -> dict[str, Any]:
