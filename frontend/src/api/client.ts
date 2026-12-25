@@ -45,7 +45,7 @@ export const requiresQA = (t: Trace) => !t.qaOverride && (isUnknown(t) || hasSta
 function parseTokens(raw: unknown): Trace['tokens'] {
   if (typeof raw === 'number' && Number.isFinite(raw)) return { total: raw }
   const t = obj(raw)
-  const total = asNum(t.total), prompt = asNum(t.prompt ?? t.input), completion = asNum(t.completion ?? t.output)
+  const total = asNum(t.total ?? t.total_tokens), prompt = asNum(t.prompt ?? t.prompt_tokens ?? t.input), completion = asNum(t.completion ?? t.completion_tokens ?? t.output)
   return total !== undefined || prompt !== undefined || completion !== undefined ? { prompt, completion, total: total ?? ((prompt ?? 0) + (completion ?? 0)) } : undefined
 }
 
@@ -149,7 +149,7 @@ export function normalizeTrace(input: unknown): Trace | null {
   const rawTools = pick(rec, 'tool_calls')
   const tools: ToolCall[] = Array.isArray(rawTools) ? rawTools.map(item => {
     const c = obj(item), res = obj(c.result ?? c.output)
-    return { name: asText(pick(c, 'name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
+    return { name: asText(pick(c, 'name', 'tool_name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
   }) : []
   const meta = obj(rec.metadata)
   const { sessionId, orderId } = extractJourneyIds(rec, raw, meta, tools)

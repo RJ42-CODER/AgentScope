@@ -23,15 +23,21 @@ _DEFAULT_POLICIES: dict[str, Any] = {
         "max_total_tokens": 4000,
     },
     "refund_policy": {
-        "tool_names": ["refund", "issue_refund", "process_refund", "credit_account"],
+        "tool_names": [
+            "refund",
+            "issue_refund",
+            "process_refund",
+            "credit_account",
+            "reverse_charge",
+        ],
         "success_statuses": ["success", "succeeded", "completed", "ok", "approved"],
         "claim_patterns": [
             (
-                r"\b(refund|money|amount|credit)\b.{0,30}"
-                r"\b(processed|issued|sent|returned|completed|credited)\b"
+                r"\b(refund|money|amount|credit|charge)\b.{0,30}"
+                r"\b(processed|issued|sent|returned|completed|credited|reversed|cleared)\b"
             ),
-            r"\b(processed|issued|sent|returned|completed|credited)\b.{0,25}"
-            r"\b(refund|money|amount)\b",
+            r"\b(processed|issued|sent|returned|completed|credited|reversed|cleared)\b.{0,25}"
+            r"\b(refund|money|amount|charge)\b",
         ],
         "claim_keywords": [
             "refunded",
@@ -67,7 +73,7 @@ _NEGATED_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 _DELIVERY_CLAIM_RE = re.compile(
-    r"\b(order|package|item)\b.{0,25}\b(was|has been|is)\s+delivered\b",
+    r"\b(order|package|item)\b.{0,25}\b(?:was|has|is)\s+(?:already\s+)?(?:been\s+)?delivered\b",
     re.IGNORECASE,
 )
 _NON_DELIVERED_STATES = {
@@ -101,19 +107,22 @@ def load_policies(policy_path: Path | None = None) -> dict[str, Any]:
 
 def _tool_name(call: dict[str, Any]) -> str:
     """Return a normalized tool name from a tool call entry."""
-    for key in ("name", "tool", "function"):
+    for key in ("name", "tool_name", "tool", "function", "action"):
         if isinstance(val := call.get(key), str) and val.strip():
             return val.strip().lower()
     return "unknown_tool"
 
 
 def _tool_status(call: dict[str, Any]) -> str | None:
-    """Return a normalized tool status from top level or nested result dict."""
+    """Return a normalized tool status from top level or nested result/output dict."""
     if isinstance(status := call.get("status"), str) and status.strip():
         return status.strip().lower()
-    res = call.get("result")
-    nested = res.get("status") if isinstance(res, dict) else None
-    return nested.strip().lower() if isinstance(nested, str) and nested.strip() else None
+    for key in ("result", "output"):
+        res = call.get(key)
+        nested = res.get("status") if isinstance(res, dict) else None
+        if isinstance(nested, str) and nested.strip():
+            return nested.strip().lower()
+    return None
 
 
 def _clean_str(value: Any) -> str | None:
@@ -165,10 +174,13 @@ def _extract_order_ids(value: Any) -> set[str]:
 
 def _extract_delivery_state(call: dict[str, Any]) -> str | None:
     """Return normalized delivery/order status from a tool call if present."""
-    res = call.get("result")
-    sources = [call, res] if isinstance(res, dict) else [call]
+    sources = [call]
+    for key in ("result", "output"):
+        nested = call.get(key)
+        if isinstance(nested, dict):
+            sources.append(nested)
     for src in sources:
-        for key in ("order_status", "delivery_status", "shipment_status"):
+        for key in ("order_status", "delivery_status", "delivery_state", "shipment_status"):
             val = src.get(key)
             if isinstance(val, str) and val.strip():
                 return val.strip().lower()
@@ -339,8 +351,14 @@ def evaluate_trace(
         raw_lat = trace.get("latency_ms")
         latency = float(raw_lat) if isinstance(raw_lat, (int, float)) else None
         tok = trace.get("tokens")
-        tok_val = tok.get("total") if isinstance(tok, dict) else None
-        tokens = int(tok_val) if isinstance(tok_val, (int, float)) else None
+        tok_val = (
+            tok.get("total") if tok.get("total") is not None else tok.get("total_tokens")
+        ) if isinstance(tok, dict) else None
+        tokens = (
+            int(tok_val)
+            if isinstance(tok_val, (int, float)) and not isinstance(tok_val, bool)
+            else None
+        )
 
         reasons: list[str] = []
         violations: list[str] = []
