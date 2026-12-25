@@ -10,6 +10,7 @@ from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 
 from backend.adapter import adapt_traces_with_malformed
@@ -27,6 +28,7 @@ from backend.database import (
     save_customer_interaction,
     update_verdict,
 )
+from backend.exporter import build_assessment_export
 from backend.main_helpers import (
     _TRIAGE_KEYS,
     _extract_upload,
@@ -160,6 +162,31 @@ def create_app() -> FastAPI:
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database read failed.") from None
         return compare_versions(stored, v1=v1, v2=v2)
+
+    @application.get("/export")
+    def export_endpoint() -> JSONResponse:
+        """Export every stored trace as a downloadable session-level assessment JSON."""
+        all_traces: list[dict[str, Any]] = []
+        offset = 0
+        page_size = 200
+        # Paginate until exhausted so exports always account for every stored session.
+        try:
+            while True:
+                batch = list_traces(limit=page_size, offset=offset)
+                all_traces.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        payload = build_assessment_export(all_traces)
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": 'attachment; filename="agentscope_assessment_export.json"'
+            },
+        )
 
     @application.post("/replay")
     def replay_trace(payload: ReplayRequest) -> dict[str, Any]:

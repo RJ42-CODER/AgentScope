@@ -224,6 +224,16 @@ export function getCompare(v1?: string, v2?: string, signal?: AbortSignal): Prom
   const qs = params.toString()
   return request(`/compare${qs ? `?${qs}` : ''}`, {}, signal)
 }
+/** Download the session-level assessment export JSON from GET /export. */
+export async function exportAssessments(): Promise<Blob> {
+  try {
+    const res = await fetch(`${API_BASE}/export`, { cache: 'no-store', signal: AbortSignal.timeout(25000) })
+    if (!res.ok) throw new Error(String(res.status))
+    return await res.blob()
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('Export failed')
+  }
+}
 export function ingest(file: File): Promise<IngestSummary> { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
 export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
 export function sendAgentChat(
