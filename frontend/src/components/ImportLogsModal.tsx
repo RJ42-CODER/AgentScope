@@ -8,11 +8,11 @@ type Props = {
   onImported: (rawContent?: string, fileName?: string) => void
 }
 
-// Enforce Stage 1 upload constraints (.json/.csv/.txt, 2 MB cap) matching engine/security_gate.py.
+// Enforce backend upload allowlist (.json/.csv, 2 MB cap) matching backend/main.py.
 const MAX_BYTES = 2 * 1024 * 1024
-const VALID_EXT = /\.(json|csv|txt)$/i
+const VALID_EXT = /\.(json|csv)$/i
 
-/** Modal for drag-and-drop log ingestion (.json/.csv/.txt) and raw JSON evaluation. */
+/** Modal for drag-and-drop log ingestion (.json/.csv) and raw JSON evaluation. */
 export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
   const [file, setFile] = useState<File | null>(null)
   const [jsonText, setJsonText] = useState('')
@@ -27,7 +27,7 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
   /** Validate extension and 2 MB cap client-side before sending to /ingest. */
   function pickFile(next?: File) {
     if (!next) return
-    if (!VALID_EXT.test(next.name)) { setError('Unsupported format. Choose a .json, .csv, or .txt file.'); return }
+    if (!VALID_EXT.test(next.name)) { setError('Unsupported format. Choose a .json or .csv file.'); return }
     if (!next.size || next.size > MAX_BYTES) { setError('File must be nonempty and under 2 MB.'); return }
     setError(''); setJsonText(''); setFile(next)
   }
@@ -92,7 +92,7 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
         <p className="text-sm text-[var(--metal-muted)]">
           Upload raw traces for Stage 1 sanitization, schema mapping, and 4-pillar assessment.
         </p>
-        <input ref={fileInputRef} type="file" accept=".json,.csv,.txt" hidden onChange={e => { pickFile(e.target.files?.[0]); e.target.value = '' }} />
+        <input ref={fileInputRef} type="file" accept=".json,.csv" hidden onChange={e => { pickFile(e.target.files?.[0]); e.target.value = '' }} />
 
         <button
           type="button"
@@ -113,7 +113,7 @@ export function ImportLogsModal({ isLive, onClose, onImported }: Props) {
         >
           <Icon name={file ? 'file' : 'upload'} size={22} />
           <strong className="max-w-full text-sm break-all">{file?.name || 'Drop a log file or click to browse'}</strong>
-          <span className="font-mono text-xs text-[var(--metal-muted)]">.json, .csv, or .txt · max 2 MB</span>
+          <span className="font-mono text-xs text-[var(--metal-muted)]">.json or .csv · max 2 MB</span>
         </button>
 
         <label className="block text-sm font-semibold">
