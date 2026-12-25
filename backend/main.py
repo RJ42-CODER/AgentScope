@@ -52,6 +52,7 @@ from backend.main_helpers import (
 )
 from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace
+from engine.comparator import compare_versions
 
 
 @asynccontextmanager
@@ -146,6 +147,19 @@ def create_app() -> FastAPI:
             return get_metrics_summary()
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database metrics query failed.") from None
+
+    @application.get("/compare")
+    def compare_endpoint(
+        v1: Annotated[str | None, Query()] = None,
+        v2: Annotated[str | None, Query()] = None,
+    ) -> dict[str, Any]:
+        """Compare two stored agent_version cohorts across KPIs and matched cases."""
+        try:
+            # Read stored traces newest-first so latest runs represent repeated cases.
+            stored = list_traces(limit=200, offset=0)
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+        return compare_versions(stored, v1=v1, v2=v2)
 
     @application.post("/replay")
     def replay_trace(payload: ReplayRequest) -> dict[str, Any]:

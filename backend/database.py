@@ -201,6 +201,7 @@ def list_traces(
     safe_limit = max(1, min(int(limit), 200))
     safe_offset = max(0, int(offset))
     with _connect(db_path) as conn:
+        conn.execute(CREATE_TRACES_TABLE_SQL)
         _migrate_traces_table(conn)
         rows = conn.execute(LIST_TRACES_SQL, (safe_limit, safe_offset)).fetchall()
     return [_deserialize_row(row) for row in rows]
