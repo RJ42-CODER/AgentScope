@@ -15,7 +15,7 @@ from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace
 from engine.security_gate import MAX_PAYLOAD_BYTES
 from tests.mock_agent import check_order_status, issue_refund, search_docs, simulate_refund
-from tests.run_demo_scenarios import load_golden_cases
+from tests.run_demo_scenarios import load_golden_cases, verdict_mismatches
 
 _TESTS_DIR = Path(__file__).parent
 
@@ -38,15 +38,23 @@ class AgentCaseTests(unittest.TestCase):
             with self.subTest(trace_id=trace_id, scenario=scenario):
                 trace = CanonicalTrace.model_validate(record).model_dump()
                 verdict = EvaluationResult.model_validate(evaluate_trace(trace))
-                expected = trace["metadata"]["expected_verdict"]
-                missing = trace["metadata"]["expected_missing_evidence"]
-                self.assertEqual(verdict.trace_id, trace_id)
-                self.assertEqual(verdict.overall_status, expected["overall_status"])
-                self.assertEqual(verdict.verdicts.model_dump(), expected["verdicts"])
-                self.assertEqual(verdict.evidence_gap.missing_evidence, missing)
-                self.assertEqual(verdict.evidence_gap.has_gaps, bool(missing))
-                if missing:
-                    self.assertTrue(verdict.evidence_gap.suggested_human_check)
+                mismatches = verdict_mismatches(trace, verdict.model_dump())
+                self.assertFalse(mismatches, "\n".join(mismatches))
+
+    def test_verdict_diagnostics_identify_each_changed_field(self) -> None:
+        trace = next(trace for trace in load_golden_cases() if trace["trace_id"] == "GLD-017")
+        result = evaluate_trace(trace)
+        self.assertEqual(verdict_mismatches(trace, result), [])
+
+        result["verdicts"]["outcome_truth"] = "VERIFIED"
+        result["evidence_gap"]["suggested_human_check"] = None
+        self.assertEqual(
+            verdict_mismatches(trace, result),
+            [
+                "verdicts.outcome_truth: expected 'UNKNOWN', got 'VERIFIED'",
+                "evidence_gap.suggested_human_check: expected True, got False",
+            ],
+        )
 
     def test_import_samples(self) -> None:
         cases = {
@@ -75,6 +83,19 @@ class AgentCaseTests(unittest.TestCase):
             with self.subTest(filename=filename):
                 with self.assertRaisesRegex(ValueError, message):
                     adapt_traces(filename, payload)
+
+    def test_upload_accepts_exact_size_and_batch_limits(self) -> None:
+        payload = json.dumps([{"trace_id": f"boundary-{i}"} for i in range(MAX_BATCH_SIZE)])
+        encoded = payload.encode()
+        self.assertLessEqual(len(encoded), MAX_PAYLOAD_BYTES)
+        padded = encoded.ljust(MAX_PAYLOAD_BYTES, b" ")
+
+        traces = adapt_traces("boundary.json", padded)
+
+        self.assertEqual(
+            [trace["trace_id"] for trace in traces],
+            [f"boundary-{i}" for i in range(MAX_BATCH_SIZE)],
+        )
 
     def test_quoted_text_and_verdict_round_trip_in_sqlite(self) -> None:
         sample = _TESTS_DIR / "import_samples" / "quoted_text.json"
