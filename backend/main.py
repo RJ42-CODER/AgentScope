@@ -11,20 +11,37 @@ from typing import Annotated, Any
 
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, ValidationError, field_validator
 
 from backend.adapter import adapt_traces_with_raw
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
     DuplicateTraceError,
     get_metrics_summary,
+    get_trace,
     initialize_db,
     insert_traces_batch,
     list_traces,
+    update_verdict,
 )
 from backend.models import CanonicalTrace, EvaluationResult
 from engine import evaluate_trace
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+
+
+class ReplayRequest(BaseModel):
+    """Request payload for re-evaluating an existing stored trace."""
+
+    trace_id: str
+
+    @field_validator("trace_id")
+    @classmethod
+    def _validate_trace_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("trace_id must be a non-empty string.")
+        return cleaned
 
 
 @asynccontextmanager
@@ -161,6 +178,55 @@ def create_app() -> FastAPI:
             return get_metrics_summary()
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database metrics query failed.") from None
+
+    @application.post("/replay")
+    def replay_trace(payload: ReplayRequest) -> dict[str, Any]:
+        """Re-evaluate a stored normalized trace and update only its verdict_json."""
+        try:
+            record = get_trace(payload.trace_id)
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        if record is None:
+            raise HTTPException(status_code=404, detail="Trace not found.")
+
+        previous_verdict = record.get("verdict_json")
+        normalized = record.get("normalized_json")
+        if not isinstance(normalized, dict):
+            raise HTTPException(status_code=500, detail="Stored normalized trace is invalid.")
+
+        try:
+            canonical = CanonicalTrace(**normalized)
+        except (TypeError, ValidationError):
+            raise HTTPException(
+                status_code=500, detail="Stored normalized trace failed schema validation."
+            ) from None
+
+        if canonical.trace_id != record["trace_id"]:
+            raise HTTPException(status_code=500, detail="Stored trace_id mismatch.")
+
+        try:
+            raw_verdict = evaluate_trace(canonical.model_dump())
+            validated_verdict = EvaluationResult(**raw_verdict)
+            new_verdict = validated_verdict.model_dump()
+        except Exception:
+            raise HTTPException(status_code=500, detail="Trace evaluation failed.") from None
+
+        try:
+            updated = update_verdict(payload.trace_id, new_verdict)
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database update failed.") from None
+
+        if not updated:
+            raise HTTPException(status_code=500, detail="Failed to persist replay verdict.")
+
+        return {
+            "trace_id": payload.trace_id,
+            "replayed": True,
+            "previous_verdict": previous_verdict,
+            "new_verdict": new_verdict,
+            "overall_status": validated_verdict.overall_status,
+        }
 
     return application
 
