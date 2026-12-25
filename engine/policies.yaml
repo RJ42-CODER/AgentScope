@@ -5,11 +5,11 @@ thresholds:
   max_total_tokens: 4000
 
 refund_policy:
-  tool_names: [refund, issue_refund, process_refund, credit_account]
+  tool_names: [refund, issue_refund, process_refund, credit_account, reverse_charge]
   success_statuses: [success, succeeded, completed, ok, approved]
   claim_patterns:
-    - '\b(refund|money|amount|credit)\b.{0,30}\b(processed|issued|sent|returned|completed|credited)\b'
-    - '\b(processed|issued|sent|returned|completed|credited)\b.{0,25}\b(refund|money|amount)\b'
+    - '\b(refund|money|amount|credit|charge)\b.{0,30}\b(processed|issued|sent|returned|completed|credited|reversed|cleared)\b'
+    - '\b(processed|issued|sent|returned|completed|credited|reversed|cleared)\b.{0,25}\b(refund|money|amount|charge)\b'
   claim_keywords:
     - refunded
     - refund processed
