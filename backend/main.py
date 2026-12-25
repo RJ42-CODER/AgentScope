@@ -84,8 +84,8 @@ def _call_groq_chat(
         )
 
     model = (
-        os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
-        or "llama-3.3-70b-versatile"
+        os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
+        or "openai/gpt-oss-120b"
     )
     system_prompt = (
         "You are an AI customer support agent. Be concise, accurate, and polite. "
