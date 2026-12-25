@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sqlite3
@@ -60,6 +61,36 @@ SELECT normalized_json, verdict_json
 FROM traces
 """
 
+_CREATE_CUSTOMER_MEMORY_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS customer_memory (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_key TEXT NOT NULL,
+    trace_id TEXT NOT NULL,
+    user_message TEXT NOT NULL,
+    agent_response TEXT NOT NULL,
+    created_at TEXT NOT NULL
+)
+"""
+
+_CREATE_CUSTOMER_MEMORY_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_customer_memory_lookup
+ON customer_memory (customer_key, id DESC)
+"""
+
+_INSERT_CUSTOMER_MEMORY_SQL = """
+INSERT INTO customer_memory (
+    customer_key, trace_id, user_message, agent_response, created_at
+) VALUES (?, ?, ?, ?, ?)
+"""
+
+_SELECT_CUSTOMER_MEMORY_SQL = """
+SELECT trace_id, user_message, agent_response, created_at
+FROM customer_memory
+WHERE customer_key = ?
+ORDER BY id DESC
+LIMIT ?
+"""
+
 
 def _resolve_db_path(db_path: Path | str | None = None) -> Path:
     """Resolve the SQLite file path independently of the current working directory."""
@@ -109,10 +140,12 @@ def _deserialize_row(row: sqlite3.Row) -> dict[str, Any]:
 
 
 def initialize_db(db_path: Path | str | None = None) -> Path:
-    """Create the traces table if it does not already exist and return the DB path."""
+    """Create required tables and indexes if missing, and return the DB path."""
     target = _resolve_db_path(db_path)
     with _connect(target) as conn:
         conn.execute(_CREATE_TRACES_TABLE_SQL)
+        conn.execute(_CREATE_CUSTOMER_MEMORY_TABLE_SQL)
+        conn.execute(_CREATE_CUSTOMER_MEMORY_INDEX_SQL)
     return target
 
 
@@ -269,3 +302,58 @@ def get_metrics_summary(db_path: Path | str | None = None) -> dict[str, Any]:
         "unknown_gaps": unknown_gaps,
         "avg_latency_ms": avg_latency,
     }
+
+
+def resolve_customer_key(
+    customer_id: str | None = None,
+    customer_email: str | None = None,
+) -> str | None:
+    """Return a privacy-safe customer key from customer_id or hashed email."""
+    if isinstance(customer_id, str) and customer_id.strip():
+        return f"cid:{customer_id.strip()}"
+    if isinstance(customer_email, str) and customer_email.strip():
+        # Hash normalized email addresses so plaintext emails are never stored.
+        digest = hashlib.sha256(customer_email.strip().lower().encode("utf-8")).hexdigest()
+        return f"email:{digest}"
+    return None
+
+
+def save_customer_interaction(
+    customer_key: str,
+    trace_id: str,
+    user_message: str,
+    agent_response: str,
+    db_path: Path | str | None = None,
+) -> None:
+    """Persist one customer interaction in customer_memory."""
+    if not customer_key or not trace_id:
+        raise ValueError("customer_key and trace_id are required.")
+    created_at = datetime.now(UTC).isoformat()
+    with _connect(db_path) as conn:
+        conn.execute(
+            _INSERT_CUSTOMER_MEMORY_SQL,
+            (customer_key, trace_id, user_message, agent_response, created_at),
+        )
+
+
+def get_customer_history(
+    customer_key: str,
+    limit: int = 5,
+    db_path: Path | str | None = None,
+) -> list[dict[str, str]]:
+    """Retrieve up to the latest `limit` interactions for a customer in chronological order."""
+    if not customer_key:
+        return []
+    safe_limit = max(1, min(int(limit), 5))
+    with _connect(db_path) as conn:
+        rows = conn.execute(_SELECT_CUSTOMER_MEMORY_SQL, (customer_key, safe_limit)).fetchall()
+    # Reverse descending rows so callers receive oldest-to-newest chronological context.
+    return [
+        {
+            "trace_id": row["trace_id"],
+            "user_message": row["user_message"],
+            "agent_response": row["agent_response"],
+            "created_at": row["created_at"],
+        }
+        for row in reversed(rows)
+    ]

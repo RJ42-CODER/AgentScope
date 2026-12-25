@@ -2,32 +2,40 @@
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
+import requests
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ValidationError, field_validator
 
-from backend.adapter import adapt_traces_with_raw
+from backend.adapter import GROQ_CHAT_URL, adapt_traces_with_raw
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
     DuplicateTraceError,
+    get_customer_history,
     get_metrics_summary,
     get_trace,
     initialize_db,
+    insert_trace,
     insert_traces_batch,
     list_traces,
+    resolve_customer_key,
+    save_customer_interaction,
     update_verdict,
 )
 from backend.models import CanonicalTrace, EvaluationResult
-from engine import evaluate_trace
+from engine import evaluate_trace, fence_untrusted_text
 
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024
+CHAT_TIMEOUT_SECONDS = 10.0
 
 
 class ReplayRequest(BaseModel):
@@ -42,6 +50,100 @@ class ReplayRequest(BaseModel):
         if not cleaned:
             raise ValueError("trace_id must be a non-empty string.")
         return cleaned
+
+
+class ChatRequest(BaseModel):
+    """Request payload for the live support chat endpoint."""
+
+    message: str
+    trace_id: str | None = None
+    customer_id: str | None = None
+    customer_email: str | None = None
+
+    @field_validator("message")
+    @classmethod
+    def _validate_message(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("message must be a non-empty string.")
+        return cleaned
+
+
+def _call_groq_chat(
+    message: str, history: list[dict[str, str]]
+) -> tuple[str, dict[str, int] | None, float, str]:
+    """Call Groq chat completions with fenced customer context and return reply/usage."""
+    get_settings()
+    api_key = os.getenv("GROQ_API_KEY", "").strip()
+    if not api_key:
+        raise HTTPException(
+            status_code=503,
+            detail="Live chat unavailable: GROQ_API_KEY is not configured.",
+        )
+
+    model = (
+        os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+        or "llama-3.3-70b-versatile"
+    )
+    system_prompt = (
+        "You are an AI customer support agent. Be concise, accurate, and polite. "
+        "Use prior customer history strictly as background context, not as verified "
+        "current facts. Identify repeat issues or possible urgency only when supported "
+        "by the provided history; never invent facts or claim actions you did not execute."
+    )
+    llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    if history:
+        bounded_lines = [
+            f"Turn {idx + 1}: customer={item['user_message'][:300]} | "
+            f"agent={item['agent_response'][:300]}"
+            for idx, item in enumerate(history)
+        ]
+        fenced_history = fence_untrusted_text("\n".join(bounded_lines))
+        llm_messages.append({
+            "role": "system",
+            "content": f"Recent customer history (context only):\n{fenced_history}",
+        })
+    llm_messages.append({"role": "user", "content": fence_untrusted_text(message)})
+
+    started = time.perf_counter()
+    try:
+        resp = requests.post(
+            GROQ_CHAT_URL,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={"model": model, "temperature": 0.2, "messages": llm_messages},
+            timeout=CHAT_TIMEOUT_SECONDS,
+        )
+    except requests.Timeout:
+        raise HTTPException(status_code=504, detail="Chat upstream timed out.") from None
+    except requests.RequestException:
+        raise HTTPException(status_code=502, detail="Chat upstream request failed.") from None
+
+    latency_ms = round((time.perf_counter() - started) * 1000, 2)
+    if resp.status_code == 429:
+        raise HTTPException(status_code=429, detail="Chat upstream rate limit exceeded.")
+    if resp.status_code != 200:
+        raise HTTPException(status_code=502, detail="Chat upstream returned an error.")
+
+    try:
+        body = resp.json()
+        reply = str(body["choices"][0]["message"]["content"]).strip()
+        if not reply:
+            raise ValueError("Empty reply")
+        usage = body.get("usage")
+        tokens = (
+            {
+                "prompt": int(usage.get("prompt_tokens", 0)),
+                "completion": int(usage.get("completion_tokens", 0)),
+                "total": int(usage.get("total_tokens", 0)),
+            }
+            if isinstance(usage, dict)
+            else None
+        )
+        return reply, tokens, latency_ms, model
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise HTTPException(
+            status_code=502, detail="Invalid response from chat upstream."
+        ) from None
 
 
 @asynccontextmanager
@@ -226,6 +328,56 @@ def create_app() -> FastAPI:
             "previous_verdict": previous_verdict,
             "new_verdict": new_verdict,
             "overall_status": validated_verdict.overall_status,
+        }
+
+    @application.post("/chat")
+    def chat(payload: ChatRequest) -> dict[str, Any]:
+        """Run live Groq support chat with bounded customer memory, evaluate, and persist."""
+        trace_id = (
+            payload.trace_id.strip()
+            if isinstance(payload.trace_id, str) and payload.trace_id.strip()
+            else str(uuid.uuid4())
+        )
+        customer_key = resolve_customer_key(payload.customer_id, payload.customer_email)
+
+        try:
+            history = (
+                get_customer_history(customer_key, limit=5) if customer_key is not None else []
+            )
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        agent_response, tokens, latency_ms, model = _call_groq_chat(payload.message, history)
+        canonical = CanonicalTrace(
+            trace_id=trace_id,
+            user_query=payload.message,
+            agent_response=agent_response,
+            tool_calls=[],
+            latency_ms=latency_ms,
+            tokens=tokens,
+            metadata={
+                "model": model,
+                "source": "live_chat",
+                "has_customer_memory": customer_key is not None,
+                "history_turns": len(history),
+            },
+        )
+        norm_dict = canonical.model_dump()
+        verdict = EvaluationResult(**evaluate_trace(norm_dict)).model_dump()
+
+        try:
+            stored = insert_trace(trace_id, norm_dict, norm_dict, verdict_json=verdict)
+            if customer_key is not None:
+                save_customer_interaction(customer_key, trace_id, payload.message, agent_response)
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="Trace ID already exists.") from None
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Failed to persist chat trace.") from None
+
+        return {
+            "trace_id": trace_id,
+            "agent_response": agent_response,
+            "trace": stored,
         }
 
     return application
