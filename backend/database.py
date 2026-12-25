@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+
+class DuplicateTraceError(ValueError):
+    """Raised when a batch insert encounters an already-existing trace_id."""
 
 BACKEND_DIR = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = BACKEND_DIR / "agentscope.db"
@@ -48,6 +53,11 @@ _UPDATE_VERDICT_SQL = """
 UPDATE traces
 SET verdict_json = ?
 WHERE trace_id = ?
+"""
+
+_SELECT_METRICS_SQL = """
+SELECT normalized_json, verdict_json
+FROM traces
 """
 
 
@@ -168,3 +178,94 @@ def update_verdict(
     with _connect(db_path) as conn:
         cursor = conn.execute(_UPDATE_VERDICT_SQL, (verdict_text, trace_id.strip()))
         return cursor.rowcount > 0
+
+
+def insert_traces_batch(
+    records: list[dict[str, Any]],
+    db_path: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Atomically persist a batch of traces; roll back the whole batch on duplicate ID."""
+    if not records:
+        return []
+
+    created_at = datetime.now(UTC).isoformat()
+    params: list[tuple[str, str, str, str | None, str | None, str]] = []
+    seen_ids: set[str] = set()
+
+    for rec in records:
+        tid = rec.get("trace_id")
+        if not isinstance(tid, str) or not tid.strip():
+            raise ValueError("Every trace in a batch must have a non-empty trace_id.")
+        clean_id = tid.strip()
+        if clean_id in seen_ids:
+            raise DuplicateTraceError(f"Duplicate trace_id '{clean_id}' in batch.")
+        seen_ids.add(clean_id)
+        params.append((
+            clean_id,
+            _serialize_json(rec.get("raw_json")) or "{}",
+            _serialize_json(rec.get("normalized_json")) or "{}",
+            _serialize_json(rec.get("verdict_json"), allow_none=True),
+            rec.get("human_status"),
+            created_at,
+        ))
+
+    # Execute all inserts in one transaction so any IntegrityError rolls back everything.
+    try:
+        with _connect(db_path) as conn:
+            conn.executemany(_INSERT_TRACE_SQL, params)
+    except sqlite3.IntegrityError as exc:
+        raise DuplicateTraceError("One or more trace IDs already exist.") from exc
+
+    return [
+        {
+            "trace_id": p[0],
+            "raw_json": json.loads(p[1]),
+            "normalized_json": json.loads(p[2]),
+            "verdict_json": json.loads(p[3]) if p[3] is not None else None,
+            "human_status": p[4],
+            "created_at": p[5],
+        }
+        for p in params
+    ]
+
+
+def get_metrics_summary(db_path: Path | str | None = None) -> dict[str, Any]:
+    """Compute aggregate KPI metrics across all stored traces."""
+    with _connect(db_path) as conn:
+        rows = conn.execute(_SELECT_METRICS_SQL).fetchall()
+
+    total_traces = len(rows)
+    verified_passes = 0
+    false_claims = 0
+    unknown_gaps = 0
+    latencies: list[float] = []
+
+    for row in rows:
+        norm = json.loads(row["normalized_json"])
+        lat = norm.get("latency_ms") if isinstance(norm, dict) else None
+        if isinstance(lat, (int, float)) and not isinstance(lat, bool) and math.isfinite(lat):
+            latencies.append(float(lat))
+
+        verdict_raw = row["verdict_json"]
+        if verdict_raw is None:
+            continue
+        verdict = json.loads(verdict_raw)
+        if not isinstance(verdict, dict):
+            continue
+
+        overall = verdict.get("overall_status")
+        if overall == "PASS":
+            verified_passes += 1
+        if verdict.get("verdicts", {}).get("outcome_truth") == "FALSE CLAIM":
+            false_claims += 1
+        if verdict.get("evidence_gap", {}).get("has_gaps") or overall == "UNKNOWN":
+            unknown_gaps += 1
+
+    avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else None
+    return {
+        "total_traces": total_traces,
+        "verified_passes": verified_passes,
+        "false_claims": false_claims,
+        "unknown_gaps": unknown_gaps,
+        "avg_latency_ms": avg_latency,
+    }

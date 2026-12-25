@@ -271,8 +271,10 @@ def _normalize_record(record: dict[str, Any], groq_map: dict[str, str]) -> dict[
     return out
 
 
-def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
-    """Validate, parse, and normalize untrusted JSON/CSV trace payloads into canonical dicts."""
+def adapt_traces_with_raw(
+    filename: str, payload: bytes | str
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return (sanitized_raw_record, normalized_record) pairs for ingestion."""
     records = _parse_payload(filename, payload)
     unfamiliar = sorted({
         k
@@ -285,4 +287,9 @@ def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
         )
     })
     groq_map = _infer_groq_mapping(unfamiliar, records[0]) if unfamiliar else {}
-    return [_normalize_record(rec, groq_map) for rec in records]
+    return [(rec, _normalize_record(rec, groq_map)) for rec in records]
+
+
+def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
+    """Validate, parse, and normalize untrusted JSON/CSV trace payloads into canonical dicts."""
+    return [norm for _, norm in adapt_traces_with_raw(filename, payload)]
