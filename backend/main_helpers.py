@@ -216,7 +216,6 @@ async def _extract_upload(request: Request, file: UploadFile | None) -> tuple[st
         raise HTTPException(status_code=413, detail="Payload exceeds 2 MB limit.")
     return filename, raw_bytes
 
-
 def prepare_ingest_batch(
     pairs: list[tuple[dict[str, Any], dict[str, Any]]],
     parse_malformed: list[dict[str, Any]],
