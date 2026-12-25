@@ -3,11 +3,18 @@ export type Dict = Record<string, unknown>
 export type Pillar = { status: string; reason: string; details: Dict }
 export type ToolCall = { name: string; input: unknown; output: unknown; status: string; latencyMs?: number }
 export type EvidenceGap = { hasGaps: boolean; missing: string[]; causes: string[]; suggestedCheck: string }
+export type TriageInfo = {
+  sentiment: string; sentimentScore?: number; priority: string
+  escalate: boolean; reason: string; hasCustomerMemory?: boolean
+  historyTurns?: number; pastFailures?: number
+}
 export type Trace = {
-  id: string; query: string; response: string; latency?: number
+  id: string; sessionId?: string; orderId?: string
+  query: string; response: string; latency?: number
   tokens?: { prompt?: number; completion?: number; total?: number }
   cost: string; created: string; overall: string; pillars: Pillar[]; tools: ToolCall[]
-  reasons: string[]; violations: string[]; gap: EvidenceGap; qaOverride?: 'PASS' | 'FAIL'; raw: Dict
+  reasons: string[]; violations: string[]; gap: EvidenceGap; triage?: TriageInfo
+  qaOverride?: 'PASS' | 'FAIL'; raw: Dict
 }
 
 export const pillarNames = ['Outcome Truth', 'Evidence & Policy', 'Role & Style', 'Efficiency'] as const
@@ -69,6 +76,47 @@ function classifyReasonPillar(reason: string): number | null {
   }
 }
 
+/** Extract VADER sentiment, P0/P1/P2 escalation priority, and customer memory flags. */
+function parseTriage(v: Dict, raw: Dict, meta: Dict): TriageInfo | undefined {
+  try {
+    const sentiment = asText(pick(v, 'sentiment') ?? pick(raw, 'sentiment'), '').toLowerCase()
+    const priority = asText(pick(v, 'priority') ?? pick(raw, 'priority'), '').toUpperCase()
+    const reason = asText(pick(v, 'triage_reason') ?? pick(raw, 'triage_reason'), '')
+    const score = asNum(pick(v, 'sentiment_score') ?? pick(raw, 'sentiment_score'))
+    const escalate = Boolean(pick(v, 'escalate_to_human') ?? pick(raw, 'escalate_to_human'))
+    const hasMem = meta.has_customer_memory === true
+    const turns = asNum(meta.history_turns)
+    const pastFailures = asNum(pick(v, 'past_failures') ?? pick(raw, 'past_failures') ?? pick(meta, 'past_failures'))
+    if (!sentiment && !priority && !reason && !hasMem && !pastFailures) return undefined
+    return {
+      sentiment, sentimentScore: score, priority, escalate, reason,
+      hasCustomerMemory: hasMem, historyTurns: turns, pastFailures,
+    }
+  } catch {
+    return undefined
+  }
+}
+
+/** Extract optional session_id and order_id metadata without requiring user logins. */
+function extractJourneyIds(rec: Dict, raw: Dict, meta: Dict, tools: ToolCall[]) {
+  try {
+    const sid = pick(rec, 'session_id', 'customer_key') ?? pick(raw, 'session_id', 'customer_key') ?? pick(meta, 'session_id', 'customer_id')
+    let oid = pick(rec, 'order_id') ?? pick(raw, 'order_id') ?? pick(meta, 'order_id')
+    if (!oid) {
+      for (const tool of tools) {
+        const found = pick(obj(tool.input), 'order_id') ?? pick(obj(tool.output), 'order_id')
+        if (found) { oid = found; break }
+      }
+    }
+    return {
+      sessionId: sid != null && String(sid).trim() ? String(sid).trim() : undefined,
+      orderId: oid != null && String(oid).trim() ? String(oid).trim() : undefined,
+    }
+  } catch {
+    return { sessionId: undefined, orderId: undefined }
+  }
+}
+
 /** Normalize any raw, nested, or backend-wrapped trace object into the UI Trace contract. */
 export function normalizeTrace(input: unknown): Trace | null {
   const raw = obj(input)
@@ -104,11 +152,13 @@ export function normalizeTrace(input: unknown): Trace | null {
     return { name: asText(pick(c, 'name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
   }) : []
   const meta = obj(rec.metadata)
+  const { sessionId, orderId } = extractJourneyIds(rec, raw, meta, tools)
   return {
-    id: String(id), query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
+    id: String(id), sessionId, orderId,
+    query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
     latency: asNum(rec.latency_ms), tokens: parseTokens(rec.tokens), cost: asText(pick(rec, 'cost', 'cost_usd') ?? pick(meta, 'cost', 'cost_usd'), '—'),
     created: asText(pick(rec, 'created_at', 'timestamp'), ''), overall: normStatus(pick(v, 'overall_status', 'overall_verdict', 'overall', 'status') ?? pick(rec, 'overall_status')),
-    pillars, tools, reasons, violations, gap: parseGap(v, rec), raw,
+    pillars, tools, reasons, violations, gap: parseGap(v, rec), triage: parseTriage(v, raw, meta), raw,
   }
 }
 
@@ -136,8 +186,13 @@ export async function getMetrics(signal?: AbortSignal): Promise<Dict> {
 }
 export function ingest(file: File) { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
 export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
-export function sendAgentChat(message: string, traceId: string, signal?: AbortSignal) {
-  return request('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, trace_id: traceId }) }, signal)
+export function sendAgentChat(
+  message: string, traceId: string, customerId?: string, customerEmail?: string, signal?: AbortSignal,
+) {
+  const payload: Dict = { message, trace_id: traceId }
+  if (customerId?.trim()) payload.customer_id = customerId.trim()
+  if (customerEmail?.trim()) payload.customer_email = customerEmail.trim()
+  return request('/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, signal)
 }
 export function triggerSlackAlert(payload: Dict) {
   return request('/alerts/slack', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })

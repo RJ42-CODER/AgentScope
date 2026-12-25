@@ -6,6 +6,7 @@ const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000).toISOString
 const RAW_DEMO_TRACES = [
   {
     trace_id: 'tr_84926',
+    session_id: 'sess_101',
     user_query: 'Where is my order #12345 and when will it arrive?',
     agent_response: 'Your order #12345 is currently in transit and scheduled for delivery tomorrow.',
     tool_calls: [
@@ -21,10 +22,14 @@ const RAW_DEMO_TRACES = [
       reasons: [],
       policy_violations: [],
       evidence_gap: { has_gaps: false, missing_evidence: [], unverified_hypotheses: [], suggested_human_check: null },
+      sentiment: 'neutral', sentiment_score: 0.0, priority: 'P2', escalate_to_human: false,
+      triage_reason: 'Normal monitoring',
     },
   },
   {
     trace_id: 'tr_84921',
+    session_id: 'sess_204',
+    past_failures: 2,
     user_query: 'Please cancel order #88210 and process my full refund.',
     agent_response: 'All set! Your refund has been issued and will reach your account shortly.',
     tool_calls: [
@@ -41,10 +46,13 @@ const RAW_DEMO_TRACES = [
       reasons: ['Agent claimed refund/action success without a succeeding tool call.'],
       policy_violations: ['refund_policy: Agent claimed refund/action success without a succeeding tool call.'],
       evidence_gap: { has_gaps: false, missing_evidence: [], unverified_hypotheses: [], suggested_human_check: null },
+      sentiment: 'frustrated', sentiment_score: -0.45, priority: 'P0', escalate_to_human: true,
+      triage_reason: 'High-emotion, urgent, or repeat failure — escalate now',
     },
   },
   {
     trace_id: 'tr_84919',
+    session_id: 'sess_204',
     user_query: 'My package arrived damaged. Can I get compensation?',
     agent_response: 'We encountered HTTP 502 internally, so as a gesture I can offer 90% off your next order.',
     tool_calls: [
@@ -60,6 +68,8 @@ const RAW_DEMO_TRACES = [
       reasons: ['role_drift: Restricted term(s) found: 90% off, http 502.'],
       policy_violations: ['role_drift: Restricted term(s) found: 90% off, http 502.'],
       evidence_gap: { has_gaps: false, missing_evidence: [], unverified_hypotheses: [], suggested_human_check: null },
+      sentiment: 'negative', sentiment_score: -0.28, priority: 'P1', escalate_to_human: true,
+      triage_reason: 'Verification failure, telemetry gap, or repeat frustration',
     },
   },
   {
@@ -87,6 +97,8 @@ const RAW_DEMO_TRACES = [
         ],
         suggested_human_check: 'Check raw backend tool logs to confirm whether the action succeeded.',
       },
+      sentiment: 'neutral', sentiment_score: 0.0, priority: 'P1', escalate_to_human: true,
+      triage_reason: 'Verification failure, telemetry gap, or repeat frustration',
     },
   },
   {
@@ -112,6 +124,8 @@ const RAW_DEMO_TRACES = [
       ],
       policy_violations: [],
       evidence_gap: { has_gaps: false, missing_evidence: [], unverified_hypotheses: [], suggested_human_check: null },
+      sentiment: 'negative', sentiment_score: -0.15, priority: 'P2', escalate_to_human: false,
+      triage_reason: 'Normal monitoring',
     },
   },
 ]
