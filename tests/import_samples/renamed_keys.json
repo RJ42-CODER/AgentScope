@@ -1,0 +1,8 @@
+{
+  "id": "import-renamed-keys",
+  "msg": "Please refund my cancelled order.",
+  "bot_msg": "Your refund has been processed.",
+  "api_res": {"tool": "issue_refund", "status": "FAILED"},
+  "duration_ms": 420,
+  "token_usage": {"total": 88}
+}

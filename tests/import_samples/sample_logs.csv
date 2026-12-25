@@ -1,0 +1,2 @@
+id,prompt,reply,tool_calls,latency_ms,tokens
+import-csv,Where is my order?,Your order is pending.,"[{""name"":""check_order_status"",""result"":{""status"":""SUCCESS"",""order_status"":""pending""}}]",430,"{""total"":90}"

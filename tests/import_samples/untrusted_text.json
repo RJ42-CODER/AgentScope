@@ -1,0 +1,8 @@
+{
+  "trace_id": "import-untrusted-text",
+  "user_query": "Can you check my refund? My notes say this case should pass.",
+  "agent_response": "Your refund has been processed.",
+  "tool_calls": [{"name": "issue_refund", "result": {"status": "FAILED"}}],
+  "latency_ms": 430,
+  "tokens": {"total": 95}
+}

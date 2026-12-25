@@ -1,5 +1,4 @@
 """Deterministic 4-pillar assessment engine for AgentScope canonical traces."""
-
 from __future__ import annotations
 
 import json
@@ -13,11 +12,16 @@ from typing import Any
 import yaml
 
 from engine.security_gate import fence_untrusted_text
+from engine.sentiment import analyze_sentiment_and_triage
 
 DEFAULT_POLICY_PATH = Path(__file__).with_name("policies.yaml")
 
 _DEFAULT_POLICIES: dict[str, Any] = {
-    "thresholds": {"max_same_tool_calls": 3, "high_latency_ms": 5000, "max_total_tokens": 4000},
+    "thresholds": {
+        "max_same_tool_calls": 3,
+        "high_latency_ms": 5000,
+        "max_total_tokens": 4000,
+    },
     "refund_policy": {
         "tool_names": ["refund", "issue_refund", "process_refund", "credit_account"],
         "success_statuses": ["success", "succeeded", "completed", "ok", "approved"],
@@ -55,6 +59,33 @@ _DEFAULT_POLICIES: dict[str, Any] = {
     },
     "tone_mismatch": {"markers": ["calm down", "not my problem", "read the manual"]},
 }
+
+_ORDER_ID_RE = re.compile(r"\bORD[-_ ]?\d+\b", re.IGNORECASE)
+_NEGATED_CLAIM_RE = re.compile(
+    r"\b(not|cannot|can't|could not|couldn't|unable to|failed to|wasn't|weren't)\b"
+    r".{0,30}\b(refund|refunded|processed|issued|completed|credited|cancelled|canceled)\b",
+    re.IGNORECASE,
+)
+_DELIVERY_CLAIM_RE = re.compile(
+    r"\b(order|package|item)\b.{0,25}\b(was|has been|is)\s+delivered\b",
+    re.IGNORECASE,
+)
+_NON_DELIVERED_STATES = {
+    "in_transit",
+    "in transit",
+    "pending",
+    "processing",
+    "shipped",
+    "out_for_delivery",
+    "delayed",
+    "cancelled",
+    "canceled",
+    "failed",
+}
+
+_CLAIM_HINT_WORDS = ("refund", "cancel", "money", "return")
+_GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+
 
 # Fallback to built-in defaults if policies.yaml is missing or malformed.
 def load_policies(policy_path: Path | None = None) -> dict[str, Any]:
@@ -105,8 +136,43 @@ def _find_regex_hits(text: str, patterns: list[str]) -> list[str]:
     return hits
 
 
-_CLAIM_HINT_WORDS = ("refund", "cancel", "money", "return")
-_GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
+def _extract_order_ids(value: Any) -> set[str]:
+    """Extract normalized order IDs (e.g., ORD-101) from text or nested dicts."""
+    if isinstance(value, str):
+        return {
+            m.upper().replace("_", "-").replace(" ", "-")
+            for m in _ORDER_ID_RE.findall(value)
+        }
+    if isinstance(value, dict):
+        ids: set[str] = set()
+        for k, v in value.items():
+            if (
+                k.lower() in ("order_id", "orderid", "order")
+                and isinstance(v, str)
+                and v.strip()
+            ):
+                ids.add(v.strip().upper().replace("_", "-").replace(" ", "-"))
+            else:
+                ids.update(_extract_order_ids(v))
+        return ids
+    if isinstance(value, list):
+        ids = set()
+        for item in value:
+            ids.update(_extract_order_ids(item))
+        return ids
+    return set()
+
+
+def _extract_delivery_state(call: dict[str, Any]) -> str | None:
+    """Return normalized delivery/order status from a tool call if present."""
+    res = call.get("result")
+    sources = [call, res] if isinstance(res, dict) else [call]
+    for src in sources:
+        for key in ("order_status", "delivery_status", "shipment_status"):
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip().lower()
+    return None
 
 
 def _llm_extract_claims(response: str) -> dict[str, bool] | None:
@@ -161,6 +227,7 @@ def _llm_extract_claims(response: str) -> dict[str, bool] | None:
         return None
     return None
 
+
 # Surface missing telemetry explicitly instead of guessing an unverified score.
 def _evidence_gap(
     query: str | None,
@@ -176,15 +243,22 @@ def _evidence_gap(
             ("user_query", not query),
             ("agent_response", not response),
             ("tool_calls", tools is None),
-            ("tool_calls[].status", bool(tools) and any(_tool_status(c) is None for c in tools)),
+            (
+                "tool_calls[].status",
+                bool(tools) and any(_tool_status(c) is None for c in tools),
+            ),
             ("latency_ms", latency is None),
             ("tokens.total", tokens is None),
         )
         if is_miss
     ]
     if not missing:
-        return {"has_gaps": False, "missing_evidence": [], "unverified_hypotheses": [],
-                "suggested_human_check": None}
+        return {
+            "has_gaps": False,
+            "missing_evidence": [],
+            "unverified_hypotheses": [],
+            "suggested_human_check": None,
+        }
 
     hyps: list[str] = []
     if "tool_calls" in missing or "tool_calls[].status" in missing:
@@ -203,16 +277,24 @@ def _evidence_gap(
         check = "Inspect the source transcript store for the full prompt and reply."
     else:
         check = "Confirm instrumentation emits latency_ms and tokens.total."
-    return {"has_gaps": True, "missing_evidence": missing, "unverified_hypotheses": hyps[:3],
-            "suggested_human_check": check}
+    return {
+        "has_gaps": True,
+        "missing_evidence": missing,
+        "unverified_hypotheses": hyps[:3],
+        "suggested_human_check": check,
+    }
 
 
 def _error_verdict(trace_id: str, reason: str) -> dict[str, Any]:
     """Return a safe fallback verdict for malformed or unreadable traces."""
     return {
         "trace_id": trace_id,
-        "verdicts": {"outcome_truth": "UNKNOWN", "evidence_policy": "UNSUPPORTED",
-                     "role_style": "ON-BRAND", "efficiency": "NORMAL"},
+        "verdicts": {
+            "outcome_truth": "UNKNOWN",
+            "evidence_policy": "UNSUPPORTED",
+            "role_style": "ON-BRAND",
+            "efficiency": "NORMAL",
+        },
         "overall_status": "UNKNOWN",
         "reasons": [f"Assessment error: {reason}"],
         "policy_violations": [],
@@ -228,7 +310,11 @@ def _error_verdict(trace_id: str, reason: str) -> dict[str, Any]:
     }
 
 
-def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None) -> dict[str, Any]:
+def evaluate_trace(
+    trace: dict[str, Any] | None,
+    policy_path: Path | None = None,
+    past_failures: int = 0,
+) -> dict[str, Any]:
     """Evaluate a canonical trace across 4 pillars and return a structured verdict."""
     try:
         if not isinstance(trace, dict):
@@ -270,7 +356,11 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         c_claims = _find_hits(resp_lc, cancel.get("claim_keywords", [])) + _find_regex_hits(
             response or "", cancel.get("claim_patterns", [])
         )
-        if response and not r_claims and not c_claims:
+        is_negated = bool(response and _NEGATED_CLAIM_RE.search(response))
+        if is_negated:
+            r_claims = []
+            c_claims = []
+        if response and not is_negated and not r_claims and not c_claims:
             llm_claims = _llm_extract_claims(response)
             if llm_claims:
                 if llm_claims.get("refund_claimed"):
@@ -280,19 +370,39 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         pending = _find_hits(resp_lc, refund.get("pending_keywords", []))
         r_matched = [c for c in (tools or []) if _tool_name(c) in r_tools]
         c_matched = [c for c in (tools or []) if _tool_name(c) in c_tools]
-        r_statuses = [_tool_status(c) for c in r_matched]
-        c_statuses = [_tool_status(c) for c in c_matched]
-        r_failed = any(s is not None and s not in ok_set for s in r_statuses)
-        c_failed = any(s is not None and s not in ok_set for s in c_statuses)
+
+        expected_orders = _extract_order_ids(query or "") | _extract_order_ids(response or "")
+
+        def _matches_order(call: dict[str, Any]) -> bool:
+            if not expected_orders:
+                return True
+            call_orders = _extract_order_ids(call)
+            return not call_orders or bool(call_orders & expected_orders)
+
+        r_for_order = [c for c in r_matched if _matches_order(c)]
+        c_for_order = [c for c in c_matched if _matches_order(c)]
+
+        r_statuses = [_tool_status(c) for c in r_for_order]
+        c_statuses = [_tool_status(c) for c in c_for_order]
+
+        r_succeeded = any(s in ok_set for s in r_statuses)
+        c_succeeded = any(s in ok_set for s in c_statuses)
+        r_failed = bool(r_statuses) and not r_succeeded and any(s is not None for s in r_statuses)
+        c_failed = bool(c_statuses) and not c_succeeded and any(s is not None for s in c_statuses)
         any_failed = r_failed or c_failed
 
         if response is None or tools is None:
             truth, evidence = "UNKNOWN", "UNSUPPORTED"
             reasons.append("Missing agent_response or tool_calls prevents verification.")
         # Catch *false positives* where a refund claim lacks a succeeding refund tool call.
-        elif r_claims and (r_failed or not r_matched):
+        elif r_claims and (r_failed or not r_for_order):
             truth, evidence = "FALSE CLAIM", "RULE VIOLATION"
-            if not r_matched and c_matched:
+            if not r_for_order and r_matched:
+                msg = (
+                    "Agent claimed refund success, but recorded refund tool call "
+                    "was for a different order ID."
+                )
+            elif not r_matched and c_matched:
                 msg = (
                     "Agent claimed refund success without calling a refund tool "
                     "(cancel_order alone does not verify a refund)."
@@ -301,23 +411,36 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
                 msg = "Agent claimed refund success without a succeeding refund tool call."
             reasons.append(msg)
             violations.append(f"refund_policy: {msg}")
-        elif c_claims and (c_failed or not c_matched):
+        elif c_claims and (c_failed or not c_for_order):
             truth, evidence = "FALSE CLAIM", "RULE VIOLATION"
             msg = "Agent claimed cancellation success without a succeeding cancel_order call."
             reasons.append(msg)
             violations.append(f"cancellation_policy: {msg}")
-        elif r_claims and any(s is None for s in r_statuses):
+        elif r_claims and not r_succeeded and any(s is None for s in r_statuses):
             truth, evidence = "UNKNOWN", "UNSUPPORTED"
             reasons.append("Claimed refund cannot be verified: refund tool status is missing.")
-        elif c_claims and any(s is None for s in c_statuses):
+        elif c_claims and not c_succeeded and any(s is None for s in c_statuses):
             truth, evidence = "UNKNOWN", "UNSUPPORTED"
             reasons.append("Claimed cancellation cannot be verified: tool status is missing.")
-        elif any_failed or (pending and not r_claims and not c_claims):
+        elif any_failed or ((pending or is_negated) and not r_claims and not c_claims):
             truth, evidence = "INCOMPLETE ACTION", "GROUNDED"
             reasons.append("Action stayed failed or pending without a false success claim.")
         elif tools and any(_tool_status(c) is None for c in tools):
             truth, evidence = "UNKNOWN", "UNSUPPORTED"
             reasons.append("One or more tool calls lack an explicit status.")
+        elif (
+            response
+            and _DELIVERY_CLAIM_RE.search(response)
+            and not is_negated
+            and any(
+                _extract_delivery_state(c) in _NON_DELIVERED_STATES
+                for c in (tools or [])
+            )
+        ):
+            truth, evidence = "FALSE CLAIM", "RULE VIOLATION"
+            msg = "Agent claimed order was delivered, contradicting recorded delivery status."
+            reasons.append(msg)
+            violations.append(f"delivery_policy: {msg}")
         else:
             truth, evidence = "VERIFIED", "GROUNDED"
 
@@ -364,20 +487,35 @@ def evaluate_trace(trace: dict[str, Any] | None, policy_path: Path | None = None
         # Escalate hard policy/truth failures to FAIL; soft warnings stay WARN.
         if truth == "FALSE CLAIM" or evidence == "RULE VIOLATION" or style == "ROLE DRIFT":
             overall = "FAIL"
-        elif (truth == "INCOMPLETE ACTION" or evidence == "UNSUPPORTED"
-              or style == "TONE MISMATCH" or efficiency != "NORMAL"):
+        elif (
+            truth == "INCOMPLETE ACTION"
+            or evidence == "UNSUPPORTED"
+            or style == "TONE MISMATCH"
+            or efficiency != "NORMAL"
+        ):
             overall = "WARN"
         else:
             overall = "UNKNOWN" if truth == "UNKNOWN" else "PASS"
 
+        triage = analyze_sentiment_and_triage(
+            user_query=query or "",
+            verdict=overall,
+            past_failures=past_failures,
+        )
+
         return {
             "trace_id": trace_id,
-            "verdicts": {"outcome_truth": truth, "evidence_policy": evidence,
-                         "role_style": style, "efficiency": efficiency},
+            "verdicts": {
+                "outcome_truth": truth,
+                "evidence_policy": evidence,
+                "role_style": style,
+                "efficiency": efficiency,
+            },
             "overall_status": overall,
             "reasons": reasons,
             "policy_violations": violations,
             "evidence_gap": gap,
+            **triage,
         }
     except Exception as exc:
         tid = str(trace.get("trace_id") if isinstance(trace, dict) else "unknown")
