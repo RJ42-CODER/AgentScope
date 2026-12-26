@@ -53,7 +53,11 @@ export function LiveDemo({ backendOnline, traces, onRecordTrace, onMarkPass, onM
     const ts = nowTime()
     if (simulated || alreadySent) { setSlack({ state: simulated ? 'simulated' : 'sent', category, severity, summary, timestamp: ts }); return }
     void triggerSlackAlert({ trace_id: t.id, category, severity, explanation: summary, missing_evidence: t.gap.missing, timestamp: new Date().toISOString() })
-      .then(() => setSlack({ state: 'sent', category, severity, summary, timestamp: ts }))
+      .then((res: unknown) => {
+        // Reflect backend delivery status accurately when SLACK_WEBHOOK_URL is unset.
+        const delivered = obj(res).delivered !== false
+        setSlack({ state: delivered ? 'sent' : 'unavailable', category, severity, summary, timestamp: ts })
+      })
       .catch(() => setSlack({ state: 'unavailable', category, severity, summary, timestamp: ts }))
   }
 
