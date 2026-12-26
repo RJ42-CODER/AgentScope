@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { asText, fmt, formatDate, formatDuration, negative, pillarNames, positive, requiresQA, type Trace } from '../api/client'
 import { EvidenceGapCard } from './EvidenceGapCard'
 import { Icon } from './Icons'
+import { RootCauseCard } from './RootCauseCard'
 import { StatusBadge } from './StatusBadge'
 import { TriagePills } from './TriagePills'
 import { TruthClaimDiffCard } from './TruthClaimDiffCard'
@@ -186,6 +187,8 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
               <p className="font-mono text-[11px] font-semibold uppercase text-[var(--metal-muted)]">Agent response</p>
               <p className="mt-1.5 text-sm break-words">{trace.response || 'Not recorded'}</p>
             </div>
+            {/* Root Cause Analysis directly below the Execution Waterfall */}
+            <RootCauseCard rca={trace.rca} violations={trace.violations} />
           </section>
         )}
 
