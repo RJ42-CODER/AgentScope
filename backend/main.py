@@ -56,7 +56,6 @@ from backend.main_helpers import (
     _call_groq_chat as _call_groq_chat,
 )
 from backend.models import CanonicalTrace, EvaluationResult
-from backend.rca import analyze_root_cause
 from engine import evaluate_trace
 from engine.comparator import compare_versions
 

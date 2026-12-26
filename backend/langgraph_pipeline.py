@@ -62,7 +62,8 @@ def _select_and_run_tools(user_query: str) -> tuple[list[str], list[dict[str, An
     selected: list[str] = []
     calls: list[dict[str, Any]] = []
 
-    if order_id and any(k in lower for k in ("order", "status", "track", "where", "refund", "cancel")):
+    order_keywords = ("order", "status", "track", "where", "refund", "cancel")
+    if order_id and any(k in lower for k in order_keywords):
         selected.append("check_order_status")
         calls.append(check_order_status(order_id))
 

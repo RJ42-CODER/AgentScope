@@ -307,7 +307,11 @@ def analyze_root_cause(
         return {
             "root_cause_type": "POLICY_VIOLATION",
             "root_cause": cause,
-            "evidence": v_list[:2] or reasons[:2] or [f"overall_status={ev_res.get('overall_status')}"],
+            "evidence": (
+                v_list[:2]
+                or reasons[:2]
+                or [f"overall_status={ev_res.get('overall_status')}"]
+            ),
             "recommended_fix": (
                 "Review the flagged rule in engine/policies.yaml and constrain agent retries "
                 "or response tone accordingly."
