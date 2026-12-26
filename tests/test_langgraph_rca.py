@@ -18,7 +18,8 @@ from backend.slack_notifier import reset_alert_cache, send_slack_alert
 
 def _make_llm_mock(reply: str):
     """Create a deterministic fake Groq caller that tracks invocation count."""
-    return MagicMock(return_value=(reply, {"prompt": 40, "completion": 20, "total": 60}, 120.0, "mock"))
+    tokens = {"prompt": 40, "completion": 20, "total": 60}
+    return MagicMock(return_value=(reply, tokens, 120.0, "mock"))
 
 
 def test_prompt_injection_blocked_before_groq_called() -> None:
@@ -86,10 +87,12 @@ def test_rca_distinguishes_missing_tool_from_failed_tool() -> None:
     skipped = analyze_root_cause([], eval_res)
     assert skipped["root_cause_type"] == "TOOL_SKIPPED"
 
-    failed = analyze_root_cause(
-        [{"name": "issue_refund", "arguments": {"order_id": "ORD-9"}, "result": {"status": "FAILED", "error": "order_not_found"}}],
-        eval_res,
-    )
+    failed_call = {
+        "name": "issue_refund",
+        "arguments": {"order_id": "ORD-9"},
+        "result": {"status": "FAILED", "error": "order_not_found"},
+    }
+    failed = analyze_root_cause([failed_call], eval_res)
     assert failed["root_cause_type"] == "UNHANDLED_TOOL_ERROR"
 
 
@@ -164,10 +167,31 @@ def test_chat_endpoint_preserves_fields_logs_sqlite_and_notifies_slack() -> None
             body = resp.json()
 
             # Existing fields preserved.
-            for key in ("trace_id", "agent_response", "trace", "sentiment", "priority", "escalate_to_human", "triage_reason"):
+            existing_keys = (
+                "trace_id",
+                "agent_response",
+                "trace",
+                "sentiment",
+                "priority",
+                "escalate_to_human",
+                "triage_reason",
+            )
+            for key in existing_keys:
                 assert key in body
             # New LangGraph + RCA fields present.
-            for key in ("draft_response", "final_response", "prehook_status", "violations", "root_cause_type", "root_cause", "evidence", "recommended_fix", "severity", "tool_calls"):
+            new_keys = (
+                "draft_response",
+                "final_response",
+                "prehook_status",
+                "violations",
+                "root_cause_type",
+                "root_cause",
+                "evidence",
+                "recommended_fix",
+                "severity",
+                "tool_calls",
+            )
+            for key in new_keys:
                 assert key in body
 
             assert body["prehook_status"] == "BLOCKED"
