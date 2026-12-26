@@ -1,6 +1,7 @@
 import { asText, fmt, formatDuration, pillarNames, requiresQA, type Trace } from '../api/client'
 import { EvidenceGapCard } from './EvidenceGapCard'
 import { Icon } from './Icons'
+import { RootCauseCard } from './RootCauseCard'
 import { StatusBadge } from './StatusBadge'
 import { TriagePills } from './TriagePills'
 import { TruthClaimDiffCard } from './TruthClaimDiffCard'
@@ -166,6 +167,8 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
           )}
 
           <TruthClaimDiffCard trace={trace} />
+
+          <RootCauseCard rca={trace.rca} violations={trace.violations} />
 
           {(requiresQA(trace) || trace.gap.hasGaps || trace.violations.length > 0) && (
             <EvidenceGapCard trace={trace} onMarkPass={onMarkPass} onMarkFail={onMarkFail} onReplay={onReplay} busy={busyId === trace.id} />

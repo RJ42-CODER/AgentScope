@@ -8,6 +8,12 @@ export type TriageInfo = {
   escalate: boolean; reason: string; hasCustomerMemory?: boolean
   historyTurns?: number; pastFailures?: number
 }
+export type RootCauseInfo = {
+  prehookStatus?: string; draftResponse?: string; finalResponse?: string
+  vulnerabilityType?: string; rootCauseType?: string; rootCause?: string
+  evidence: string[]; recommendedFix?: string; severity?: string
+  reasoningSummary?: string; executionStatus?: string
+}
 export type Trace = {
   id: string; sessionId?: string; orderId?: string
   agentVersion?: string; caseId?: string
@@ -15,7 +21,7 @@ export type Trace = {
   tokens?: { prompt?: number; completion?: number; total?: number }
   cost: string; created: string; overall: string; pillars: Pillar[]; tools: ToolCall[]
   reasons: string[]; violations: string[]; gap: EvidenceGap; triage?: TriageInfo
-  qaOverride?: 'PASS' | 'FAIL'; raw: Dict
+  rca?: RootCauseInfo; qaOverride?: 'PASS' | 'FAIL'; raw: Dict
 }
 
 export const pillarNames = ['Outcome Truth', 'Evidence & Policy', 'Role & Style', 'Efficiency'] as const
@@ -98,6 +104,32 @@ function parseTriage(v: Dict, raw: Dict, meta: Dict): TriageInfo | undefined {
   }
 }
 
+/** Extract LangGraph pre-hook blocking state and evidence-based root-cause analysis. */
+function parseRCA(v: Dict, raw: Dict): RootCauseInfo | undefined {
+  try {
+    const prehookStatus = asText(pick(v, 'prehook_status') ?? pick(raw, 'prehook_status'), '').toUpperCase() || undefined
+    const rootCauseType = asText(pick(v, 'root_cause_type') ?? pick(raw, 'root_cause_type'), '') || undefined
+    const rootCause = asText(pick(v, 'root_cause') ?? pick(raw, 'root_cause'), '') || undefined
+    const recommendedFix = asText(pick(v, 'recommended_fix') ?? pick(raw, 'recommended_fix'), '') || undefined
+    const severity = asText(pick(v, 'severity') ?? pick(raw, 'severity'), '').toUpperCase() || undefined
+    const vulnerabilityType = asText(pick(v, 'vulnerability_type') ?? pick(raw, 'vulnerability_type'), '') || undefined
+    const draftResponse = asText(pick(v, 'draft_response') ?? pick(raw, 'draft_response'), '') || undefined
+    const finalResponse = asText(pick(v, 'final_response') ?? pick(raw, 'final_response'), '') || undefined
+    const reasoningSummary = asText(pick(v, 'reasoning_summary') ?? pick(raw, 'reasoning_summary'), '') || undefined
+    const executionStatus = asText(pick(v, 'execution_status') ?? pick(raw, 'execution_status'), '') || undefined
+    const rawEv = pick(v, 'evidence') ?? pick(raw, 'evidence')
+    const evidence = Array.isArray(rawEv) ? rawEv.map(x => asText(x, '')).filter(Boolean) : rawEv ? [asText(rawEv)] : []
+    if (!prehookStatus && !rootCauseType && !rootCause && !evidence.length) return undefined
+    return {
+      prehookStatus, draftResponse, finalResponse, vulnerabilityType,
+      rootCauseType, rootCause, evidence, recommendedFix, severity,
+      reasoningSummary, executionStatus,
+    }
+  } catch {
+    return undefined
+  }
+}
+
 /** Extract optional session_id and order_id metadata without requiring user logins. */
 function extractJourneyIds(rec: Dict, raw: Dict, meta: Dict, tools: ToolCall[]) {
   try {
@@ -163,7 +195,8 @@ export function normalizeTrace(input: unknown): Trace | null {
     query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
     latency: asNum(rec.latency_ms), tokens: parseTokens(rec.tokens), cost: asText(pick(rec, 'cost', 'cost_usd') ?? pick(meta, 'cost', 'cost_usd'), '—'),
     created: asText(pick(rec, 'created_at', 'timestamp'), ''), overall: normStatus(pick(v, 'overall_status', 'overall_verdict', 'overall', 'status') ?? pick(rec, 'overall_status')),
-    pillars, tools, reasons, violations, gap: parseGap(v, rec), triage: parseTriage(v, raw, meta), raw,
+    pillars, tools, reasons, violations, gap: parseGap(v, rec), triage: parseTriage(v, raw, meta),
+    rca: parseRCA(v, raw), raw,
   }
 }
 
