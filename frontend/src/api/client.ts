@@ -16,6 +16,7 @@ export type RootCauseInfo = {
 }
 export type Trace = {
   id: string; sessionId?: string; orderId?: string
+  agentVersion?: string; caseId?: string
   query: string; response: string; latency?: number
   tokens?: { prompt?: number; completion?: number; total?: number }
   cost: string; created: string; overall: string; pillars: Pillar[]; tools: ToolCall[]
@@ -51,7 +52,7 @@ export const requiresQA = (t: Trace) => !t.qaOverride && (isUnknown(t) || hasSta
 function parseTokens(raw: unknown): Trace['tokens'] {
   if (typeof raw === 'number' && Number.isFinite(raw)) return { total: raw }
   const t = obj(raw)
-  const total = asNum(t.total), prompt = asNum(t.prompt ?? t.input), completion = asNum(t.completion ?? t.output)
+  const total = asNum(t.total ?? t.total_tokens), prompt = asNum(t.prompt ?? t.prompt_tokens ?? t.input), completion = asNum(t.completion ?? t.completion_tokens ?? t.output)
   return total !== undefined || prompt !== undefined || completion !== undefined ? { prompt, completion, total: total ?? ((prompt ?? 0) + (completion ?? 0)) } : undefined
 }
 
@@ -181,12 +182,16 @@ export function normalizeTrace(input: unknown): Trace | null {
   const rawTools = pick(rec, 'tool_calls')
   const tools: ToolCall[] = Array.isArray(rawTools) ? rawTools.map(item => {
     const c = obj(item), res = obj(c.result ?? c.output)
-    return { name: asText(pick(c, 'name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
+    return { name: asText(pick(c, 'name', 'tool_name', 'tool', 'function'), 'unnamed_tool'), input: c.arguments ?? c.input ?? null, output: c.result ?? c.output ?? null, status: normStatus(c.status ?? res.status) || 'UNKNOWN', latencyMs: asNum(c.latency_ms) }
   }) : []
   const meta = obj(rec.metadata)
   const { sessionId, orderId } = extractJourneyIds(rec, raw, meta, tools)
+  const rawVersion = pick(rec, 'agent_version') ?? pick(raw, 'agent_version') ?? pick(v, 'agent_version') ?? pick(meta, 'agent_version')
+  const rawCase = pick(rec, 'case_id') ?? pick(raw, 'case_id') ?? pick(v, 'case_id') ?? pick(meta, 'case_id')
+  const agentVersion = rawVersion != null && String(rawVersion).trim() ? String(rawVersion).trim() : undefined
+  const caseId = rawCase != null && String(rawCase).trim() ? String(rawCase).trim() : undefined
   return {
-    id: String(id), sessionId, orderId,
+    id: String(id), sessionId, orderId, agentVersion, caseId,
     query: asText(rec.user_query, ''), response: asText(rec.agent_response, ''),
     latency: asNum(rec.latency_ms), tokens: parseTokens(rec.tokens), cost: asText(pick(rec, 'cost', 'cost_usd') ?? pick(meta, 'cost', 'cost_usd'), '—'),
     created: asText(pick(rec, 'created_at', 'timestamp'), ''), overall: normStatus(pick(v, 'overall_status', 'overall_verdict', 'overall', 'status') ?? pick(rec, 'overall_status')),
@@ -217,7 +222,52 @@ export async function getMetrics(signal?: AbortSignal): Promise<Dict> {
   const res = obj(await request('/metrics', {}, signal))
   return obj(pick(res, 'metrics', 'data') ?? res)
 }
-export function ingest(file: File) { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
+export type IngestSummary = {
+  total_received?: number; ingested?: number; duplicates?: number; malformed?: number
+  duplicate_ids?: string[]; malformed_details?: Dict[]
+}
+export type CompareMetrics = {
+  total_sessions: number
+  task_completion_rate: number | null
+  escalation_rate: number | null
+  tool_failure_rate: number | null
+  avg_latency_ms: number | null
+  total_tokens: number | null
+  avg_tokens: number | null
+  estimated_cost_usd: number | null
+}
+export type MatchedCase = {
+  case_id: string; match_source: 'case_id' | 'user_query'
+  v1_trace_id: string; v2_trace_id: string
+  v1_verdict: string; v2_verdict: string
+  status: 'IMPROVEMENT' | 'REGRESSION' | 'UNCHANGED'
+}
+export type CompareResponse = {
+  versions: string[]; v1: string | null; v2: string | null
+  metrics: { v1: CompareMetrics; v2: CompareMetrics } | null
+  deltas: Record<keyof CompareMetrics, number | null> | null
+  matched_cases: MatchedCase[]
+  summary: { total_matched: number; improvements: number; regressions: number; unchanged: number }
+}
+/** Fetch side-by-side agent version comparison metrics and matched cases from /compare. */
+export function getCompare(v1?: string, v2?: string, signal?: AbortSignal): Promise<CompareResponse> {
+  const params = new URLSearchParams()
+  if (v1) params.set('v1', v1)
+  if (v2) params.set('v2', v2)
+  const qs = params.toString()
+  return request(`/compare${qs ? `?${qs}` : ''}`, {}, signal)
+}
+/** Download the session-level assessment export JSON from GET /export. */
+export async function exportAssessments(): Promise<Blob> {
+  try {
+    const res = await fetch(`${API_BASE}/export`, { cache: 'no-store', signal: AbortSignal.timeout(25000) })
+    if (!res.ok) throw new Error(String(res.status))
+    return await res.blob()
+  } catch (err) {
+    throw err instanceof Error ? err : new Error('Export failed')
+  }
+}
+export function ingest(file: File): Promise<IngestSummary> { const body = new FormData(); body.append('file', file); return request('/ingest', { method: 'POST', body }) }
 export function replay(traceId: string) { return request('/replay', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trace_id: traceId }) }) }
 export function sendAgentChat(
   message: string, traceId: string, customerId?: string, customerEmail?: string, signal?: AbortSignal,

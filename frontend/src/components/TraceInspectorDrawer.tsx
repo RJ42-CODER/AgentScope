@@ -53,6 +53,11 @@ export function TraceInspectorDrawer({ trace, onClose, onMarkPass, onMarkFail, o
             <span className="rounded-md border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-2 py-0.5 text-[var(--metal-muted)]">
               trace_id: {trace.id}
             </span>
+            {trace.agentVersion && trace.agentVersion !== 'unknown' && (
+              <span className="rounded-md border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-2 py-0.5 text-[var(--metal-ink)]">
+                agent_version: {trace.agentVersion}
+              </span>
+            )}
             {trace.sessionId && (
               <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[var(--accent-cyan)]">
                 session_id: {trace.sessionId}

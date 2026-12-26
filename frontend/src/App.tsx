@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getMetrics, getTraces, hasStatus, isUnknown, isVerified, normalizeTrace, replay, requiresQA, type Dict, type Trace } from './api/client'
+import { exportAssessments, getMetrics, getTraces, hasStatus, isUnknown, isVerified, normalizeTrace, replay, requiresQA, type Dict, type IngestSummary, type Trace } from './api/client'
 import { Icon } from './components/Icons'
 import { ImportLogsModal } from './components/ImportLogsModal'
 import { Sidebar, type NavView } from './components/Sidebar'
@@ -7,6 +7,7 @@ import { Toast, type ToastItem } from './components/Toast'
 import { TraceInspectorDrawer } from './components/TraceInspectorDrawer'
 import { TraceTable, type TraceFilter } from './components/TraceTable'
 import { DEMO_TRACES } from './data/mockTraces'
+import { Compare } from './pages/Compare'
 import { Dashboard } from './pages/Dashboard'
 import { HumanQAQueue } from './pages/HumanQAQueue'
 import { LiveDemo } from './pages/LiveDemo'
@@ -42,6 +43,7 @@ export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [importOpen, setImportOpen] = useState(false)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [exporting, setExporting] = useState(false)
   const [replayedCount, setReplayedCount] = useState(0)
   const [toast, setToast] = useState<ToastItem | null>(null)
   const [drawerMsg, setDrawerMsg] = useState<{ id: string; text: string } | null>(null)
@@ -109,9 +111,22 @@ export default function App() {
   }
 
   /** Refresh live traces or safely parse uploaded JSON locally when backend is offline. */
-  function handleImported(rawContent?: string, fileName?: string) {
+  function handleImported(rawContent?: string, fileName?: string, summary?: IngestSummary) {
     setImportOpen(false)
-    if (isLive || !rawContent) { setRefreshTick(n => n + 1); setToast({ kind: 'success', message: 'Logs ingested. Refreshing traces.' }); return }
+    if (isLive || !rawContent) {
+      setRefreshTick(n => n + 1)
+      if (summary && typeof summary.ingested === 'number') {
+        const dup = summary.duplicates ?? 0
+        const bad = summary.malformed ?? 0
+        setToast({
+          kind: dup > 0 || bad > 0 ? 'info' : 'success',
+          message: `Ingested: ${summary.ingested} · Duplicates flagged: ${dup} · Malformed: ${bad}`,
+        })
+      } else {
+        setToast({ kind: 'success', message: 'Logs ingested. Refreshing traces.' })
+      }
+      return
+    }
     try {
       const parsed = JSON.parse(rawContent)
       const list = Array.isArray(parsed) ? parsed : [parsed]
@@ -121,6 +136,32 @@ export default function App() {
       setToast({ kind: 'success', message: `Imported ${added.length} trace(s) from ${fileName || 'JSON'}.` })
     } catch {
       setToast({ kind: 'error', message: `Could not parse ${fileName || 'upload'} in demo mode. Connect FastAPI for CSV/schema adapter.` })
+    }
+  }
+
+  /** Download all stored session assessments and findings as JSON. */
+  async function handleExport() {
+    if (exporting || !traces.length) return
+    if (!isLive) {
+      setToast({ kind: 'info', message: 'Connect FastAPI on port 8000 to export stored assessments.' })
+      return
+    }
+    setExporting(true)
+    try {
+      const blob = await exportAssessments()
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = 'agentscope_assessment_export.json'
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      setToast({ kind: 'success', message: 'Exported agentscope_assessment_export.json.' })
+    } catch {
+      setToast({ kind: 'error', message: 'Export failed. Check FastAPI backend status.' })
+    } finally {
+      setExporting(false)
     }
   }
 
@@ -147,6 +188,11 @@ export default function App() {
           </div>
           <div className="flex items-center gap-2">
             <button type="button" onClick={() => setRefreshTick(n => n + 1)} aria-label="Refresh traces" title="Refresh traces" className="grid size-9 place-items-center rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] hover:brightness-95"><Icon name="refresh" size={16} /></button>
+            {view === 'Traces' && (
+              <button type="button" disabled={!traces.length || exporting} onClick={() => void handleExport()} className="inline-flex min-h-9 items-center gap-2 rounded-xl border border-[var(--metal-border)] bg-[var(--metal-elevated)] px-3.5 text-xs font-semibold hover:brightness-110 disabled:opacity-50">
+                <Icon name="file" size={15} /> {exporting ? 'Exporting…' : 'Export JSON'}
+              </button>
+            )}
             <button type="button" onClick={() => setImportOpen(true)} className="metal-chrome-btn inline-flex min-h-9 items-center gap-2 rounded-xl px-3.5 text-xs font-semibold"><Icon name="upload" size={15} /> + Import logs</button>
           </div>
         </header>
@@ -164,6 +210,7 @@ export default function App() {
               <TraceTable traces={filteredAll} filter={filter} onFilter={setFilter} query={query} onQuery={setQuery} onSelect={setSelectedId} />
             </div>
           )}
+          {view === 'Compare' && <Compare isLive={isLive} refreshTick={refreshTick} onSelectTrace={setSelectedId} />}
           {view === 'Human QA' && <HumanQAQueue qaTraces={qaTraces} reviewedTraces={reviewedTraces} onSelect={setSelectedId} onMarkPass={id => handleMarkQA(id, 'PASS')} onMarkFail={id => handleMarkQA(id, 'FAIL')} onReplay={handleReplay} busyId={busyId} />}
           <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--metal-border)] pt-3 text-xs text-[var(--metal-muted)]">
             <span>{isLive ? 'Connected to FastAPI backend' : 'Running with Golden Demo dataset (start FastAPI on :8000 for live mode)'}</span>

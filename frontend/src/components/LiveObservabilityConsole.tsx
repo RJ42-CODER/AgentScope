@@ -78,10 +78,11 @@ export function LiveObservabilityConsole({ traceId, trace, isSimulated, stages, 
       )}
 
       {/* Slack notification status card (webhook credentials stay strictly on the backend) */}
+      {/* Theme-aware alert card using badge-neg so contrast stays crisp in light and dark modes. */}
       {slack.state !== 'idle' && (
-        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-xs">
+        <div className="badge-neg rounded-xl border p-3 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5 font-mono font-semibold uppercase text-rose-300">
+            <span className="flex items-center gap-1.5 font-mono font-semibold uppercase">
               <Icon name="alert" size={14} /> Slack Alert · {slack.severity} · {slack.category}
             </span>
             <span className="font-mono text-[11px] text-[var(--metal-muted)]">

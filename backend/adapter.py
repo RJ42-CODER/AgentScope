@@ -6,20 +6,32 @@ import csv
 import io
 import json
 import math
-import os
-import re
 from typing import Any
 
 import requests
 
-from backend.config import get_settings
+from backend.adapter_adaption import (
+    ADAPTION_DEFAULT_MODEL as ADAPTION_DEFAULT_MODEL,
+)
+from backend.adapter_adaption import (
+    ADAPTION_RESPONSES_URL as ADAPTION_RESPONSES_URL,
+)
+from backend.adapter_adaption import (
+    ADAPTION_TIMEOUT_SECONDS as ADAPTION_TIMEOUT_SECONDS,
+)
+from backend.adapter_adaption import (
+    PROTECTED_IDENTITY_KEYS as _PROTECTED_IDENTITY_KEYS,
+)
+from backend.adapter_adaption import (
+    _describe_value_type,
+    _infer_adaption_mapping,
+    _normalize_key,
+)
 from engine import validate_upload
 
 MAX_BATCH_SIZE = 50
 GROQ_CHAT_URL = "https://api.groq.com/openai/v1/chat/completions"
-ADAPTION_RESPONSES_URL = "https://api.prod.adaptionlabs.ai/api/v1/responses"
-ADAPTION_DEFAULT_MODEL = "qwen3.5-397b"
-ADAPTION_TIMEOUT_SECONDS = 4.5
+DEFAULT_AGENT_VERSION = "unknown"
 
 CANONICAL_FIELDS: tuple[str, ...] = (
     "trace_id",
@@ -29,9 +41,10 @@ CANONICAL_FIELDS: tuple[str, ...] = (
     "latency_ms",
     "tokens",
     "metadata",
+    "agent_version",
+    "case_id",
 )
 REQUIRED_CANONICAL_FIELDS: tuple[str, ...] = ("user_query", "agent_response")
-_PROTECTED_IDENTITY_KEYS: frozenset[str] = frozenset({"customerid", "customeremail"})
 
 ALIAS_MAP: dict[str, str] = {
     "userquery": "user_query",
@@ -55,12 +68,17 @@ ALIAS_MAP: dict[str, str] = {
     "tokens": "tokens",
     "meta": "metadata",
     "metadata": "metadata",
+    "agentversion": "agent_version",
+    "version": "agent_version",
+    "modelversion": "agent_version",
+    "release": "agent_version",
+    "caseid": "case_id",
+    "scenarioid": "case_id",
+    "testcaseid": "case_id",
 }
 
-
-def _normalize_key(key: str) -> str:
-    """Normalize case, spaces, hyphens, and underscores for alias matching."""
-    return re.sub(r"[\s_-]+", "", key.strip()).lower()
+_VERSION_ALIASES: tuple[str, ...] = ("agent_version", "version", "model_version", "release")
+_CASE_ALIASES: tuple[str, ...] = ("case_id", "scenario_id", "test_case_id")
 
 
 def _maybe_parse_json(value: Any) -> Any:
@@ -78,7 +96,9 @@ def _maybe_parse_json(value: Any) -> Any:
     return stripped
 
 
-def _parse_payload(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
+def _parse_payload(
+    filename: str, payload: bytes | str, *, allow_malformed_items: bool = False
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Stage 1: Validate upload with engine gate and parse JSON or CSV into raw dicts."""
     gate = validate_upload(filename, payload)
     if not gate["allowed"]:
@@ -92,6 +112,7 @@ def _parse_payload(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
     if not text:
         raise ValueError("Uploaded file is empty.")
 
+    malformed: list[dict[str, Any]] = []
     if ext == ".json":
         try:
             parsed = json.loads(text)
@@ -102,6 +123,18 @@ def _parse_payload(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
         elif isinstance(parsed, list):
             if not parsed:
                 raise ValueError("JSON array contains no trace records.")
+            if allow_malformed_items:
+                if len(parsed) > MAX_BATCH_SIZE:
+                    raise ValueError(
+                        f"Batch size ({len(parsed)}) exceeds maximum of {MAX_BATCH_SIZE} traces."
+                    )
+                records = []
+                for idx, item in enumerate(parsed):
+                    if isinstance(item, dict):
+                        records.append(item)
+                    else:
+                        malformed.append({"index": idx, "reason": "Record must be a JSON object."})
+                return records, malformed
             if not all(isinstance(item, dict) for item in parsed):
                 raise ValueError("JSON array must contain only objects.")
             records = parsed
@@ -113,150 +146,24 @@ def _parse_payload(filename: str, payload: bytes | str) -> list[dict[str, Any]]:
             if not reader.fieldnames or any(not str(f or "").strip() for f in reader.fieldnames):
                 raise ValueError("Malformed CSV header.")
             records = []
-            for row in reader:
+            for idx, row in enumerate(reader):
                 if None in row:
+                    if allow_malformed_items:
+                        malformed.append(
+                            {"index": idx, "reason": "Malformed CSV row: column count mismatch."}
+                        )
+                        continue
                     raise ValueError("Malformed CSV row: column count mismatch.")
                 records.append({k: _maybe_parse_json(v) for k, v in row.items()})
         except csv.Error:
             raise ValueError("Malformed CSV payload.") from None
-        if not records:
+        if not records and not malformed:
             raise ValueError("CSV file contains no trace records.")
 
-    if len(records) > MAX_BATCH_SIZE:
-        raise ValueError(f"Batch size ({len(records)}) exceeds maximum of {MAX_BATCH_SIZE} traces.")
-    return records
-
-
-def _describe_value_type(value: Any) -> str:
-    """Return a basic JSON schema type label without exposing raw values."""
-    if value is None:
-        return "null"
-    if isinstance(value, bool):
-        return "boolean"
-    if isinstance(value, (int, float)):
-        return "number"
-    if isinstance(value, list):
-        return "array"
-    if isinstance(value, dict):
-        return "object"
-    return "string"
-
-
-def _get_adaption_keys() -> list[str]:
-    """Load primary and optional backup Adaption API keys from environment."""
-    get_settings()
-    keys: list[str] = []
-    for env_name in ("ADAPTION_API_KEY", "ADAPTION_API_KEY_BACKUP", "ADAPTION_API_KEY_BACKUP_2"):
-        val = os.getenv(env_name, "").strip()
-        if val and val not in keys:
-            keys.append(val)
-    return keys
-
-
-def _extract_adaption_mapping(resp_json: dict[str, Any]) -> dict[str, Any] | None:
-    """Extract proposed {source_key: canonical_field} mapping from Responses API output."""
-    if not isinstance(resp_json, dict):
-        return None
-    for item in resp_json.get("output") or []:
-        if not isinstance(item, dict):
-            continue
-        if item.get("type") == "function_call" and item.get("name") == "propose_field_mapping":
-            args = item.get("arguments")
-            parsed = json.loads(args) if isinstance(args, str) else args
-            if isinstance(parsed, dict) and isinstance(parsed.get("mapping"), dict):
-                return parsed["mapping"]
-        for content in item.get("content") or []:
-            if isinstance(content, dict) and isinstance(content.get("text"), str):
-                parsed = json.loads(content["text"])
-                if isinstance(parsed, dict):
-                    mapping = parsed.get("mapping", parsed)
-                    return mapping if isinstance(mapping, dict) else None
-    if isinstance(resp_json.get("output_text"), str):
-        parsed = json.loads(resp_json["output_text"])
-        if isinstance(parsed, dict):
-            mapping = parsed.get("mapping", parsed)
-            return mapping if isinstance(mapping, dict) else None
-    return None
-
-
-def _infer_adaption_mapping(
-    candidate_schema: dict[str, str],
-    missing_required: list[str],
-) -> dict[str, str]:
-    """Stage 2 (optional): Call Adaption Responses API with schema-only metadata."""
-    keys = _get_adaption_keys()
-    if not keys or not candidate_schema or not missing_required:
-        return {}
-
-    model = os.getenv("ADAPTION_MODEL", ADAPTION_DEFAULT_MODEL).strip() or ADAPTION_DEFAULT_MODEL
-    payload = {
-        "model": model,
-        "instructions": (
-            "Map unfamiliar trace field names to allowed canonical AgentScope fields. "
-            "Only use exact source keys and allowed canonical destinations."
-        ),
-        "input": json.dumps({
-            "missing_required_fields": missing_required,
-            "allowed_canonical_fields": list(CANONICAL_FIELDS),
-            "candidate_source_fields": candidate_schema,
-        }),
-        "temperature": 0,
-        "max_output_tokens": 256,
-        "store": False,
-        "tools": [{
-            "type": "function",
-            "name": "propose_field_mapping",
-            "description": "Propose exact source-to-canonical field mappings.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "mapping": {
-                        "type": "object",
-                        "additionalProperties": {"type": "string"},
-                    }
-                },
-                "required": ["mapping"],
-            },
-        }],
-        "tool_choice": {"type": "function", "name": "propose_field_mapping"},
-    }
-
-    # Try primary key once; retry with at most one backup key only on 401/403 auth failure.
-    for idx, api_key in enumerate(keys[:2]):
-        try:
-            resp = requests.post(
-                ADAPTION_RESPONSES_URL,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json=payload,
-                timeout=ADAPTION_TIMEOUT_SECONDS,
-            )
-        except requests.RequestException:
-            return {}
-
-        if resp.status_code in {401, 403} and idx == 0 and len(keys) > 1:
-            continue
-        if resp.status_code != 200:
-            return {}
-
-        try:
-            proposed = _extract_adaption_mapping(resp.json())
-        except (json.JSONDecodeError, TypeError, ValueError):
-            return {}
-        if not isinstance(proposed, dict):
-            return {}
-
-        return {
-            str(k): str(v)
-            for k, v in proposed.items()
-            if (
-                isinstance(k, str)
-                and isinstance(v, str)
-                and k in candidate_schema
-                and _normalize_key(k) not in _PROTECTED_IDENTITY_KEYS
-                and v in CANONICAL_FIELDS
-            )
-        }
-    return {}
+    if len(records) + len(malformed) > MAX_BATCH_SIZE:
+        total = len(records) + len(malformed)
+        raise ValueError(f"Batch size ({total}) exceeds maximum of {MAX_BATCH_SIZE} traces.")
+    return records, malformed
 
 
 def _convert_api_res(value: Any) -> list[dict[str, Any]] | None:
@@ -297,7 +204,9 @@ def _coerce_field(field: str, value: Any) -> Any:
     val = _maybe_parse_json(value)
     if val is None:
         return None
-    if field in {"trace_id", "user_query", "agent_response"}:
+    if field in {"trace_id", "user_query", "agent_response", "agent_version", "case_id"}:
+        if isinstance(val, (dict, list, bool)):
+            return None
         text = str(val).strip()
         return text if text else None
     if field == "latency_ms":
@@ -317,8 +226,22 @@ def _coerce_field(field: str, value: Any) -> Any:
     return val
 
 
-def _normalize_record(record: dict[str, Any], groq_map: dict[str, str]) -> dict[str, Any]:
-    """Apply canonical precedence, alias/Groq mapping, and missing-field completion."""
+def _pick_meta_alias(meta: dict[str, Any] | None, aliases: tuple[str, ...]) -> str | None:
+    """Return the first non-empty string value matching alias keys in metadata."""
+    if not isinstance(meta, dict):
+        return None
+    for alias in aliases:
+        target_nk = _normalize_key(alias)
+        for key, val in meta.items():
+            if isinstance(key, str) and _normalize_key(key) == target_nk:
+                coerced = _coerce_field("case_id", val)
+                if coerced is not None:
+                    return coerced
+    return None
+
+
+def _normalize_record(record: dict[str, Any], adaption_map: dict[str, str]) -> dict[str, Any]:
+    """Apply canonical precedence, alias/Adaption mapping, and metadata defaults."""
     out: dict[str, Any] = {field: None for field in CANONICAL_FIELDS}
     unmapped: dict[str, Any] = {}
 
@@ -340,26 +263,33 @@ def _normalize_record(record: dict[str, Any], groq_map: dict[str, str]) -> dict[
                 out["tool_calls"] = converted
             else:
                 unmapped[key] = val
-        elif key in groq_map:
-            target = groq_map[key]
+        elif key in adaption_map:
+            target = adaption_map[key]
             if out[target] is None:
                 out[target] = _coerce_field(target, val)
         else:
             unmapped[key] = val
 
+    # Fall back to nested metadata keys for agent_version and case_id before applying defaults.
+    meta = out["metadata"] if isinstance(out["metadata"], dict) else None
+    if out["agent_version"] is None:
+        out["agent_version"] = _pick_meta_alias(meta, _VERSION_ALIASES) or DEFAULT_AGENT_VERSION
+    if out["case_id"] is None:
+        out["case_id"] = _pick_meta_alias(meta, _CASE_ALIASES)
+
     if unmapped:
-        meta = dict(out["metadata"]) if isinstance(out["metadata"], dict) else {}
-        meta["unmapped_fields"] = unmapped
-        out["metadata"] = meta
+        updated_meta = dict(meta) if meta is not None else {}
+        updated_meta["unmapped_fields"] = unmapped
+        out["metadata"] = updated_meta
     return out
 
 
-def adapt_traces_with_raw(
-    filename: str, payload: bytes | str
+def _adapt_records(
+    records: list[dict[str, Any]],
 ) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    """Return (sanitized_raw_record, normalized_record) pairs for ingestion."""
-    records = _parse_payload(filename, payload)
-    # Run deterministic normalization first; only invoke Adaption if required fields remain None.
+    """Normalize parsed dicts deterministically, invoking Adaption only for missing fields."""
+    if not records:
+        return []
     deterministic = [_normalize_record(rec, {}) for rec in records]
     missing_required = sorted({
         req
@@ -386,10 +316,28 @@ def adapt_traces_with_raw(
     if not candidate_schema:
         return list(zip(records, deterministic, strict=True))
 
-    adaption_map = _infer_adaption_mapping(candidate_schema, missing_required)
+    adaption_map = _infer_adaption_mapping(
+        candidate_schema, missing_required, CANONICAL_FIELDS, http_post=requests.post
+    )
     if not adaption_map:
         return list(zip(records, deterministic, strict=True))
     return [(rec, _normalize_record(rec, adaption_map)) for rec in records]
+
+
+def adapt_traces_with_malformed(
+    filename: str, payload: bytes | str
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[dict[str, Any]]]:
+    """Return ((raw, normalized) pairs, malformed item summaries) for batch ingestion."""
+    records, malformed = _parse_payload(filename, payload, allow_malformed_items=True)
+    return _adapt_records(records), malformed
+
+
+def adapt_traces_with_raw(
+    filename: str, payload: bytes | str
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Return (sanitized_raw_record, normalized_record) pairs for ingestion."""
+    records, _ = _parse_payload(filename, payload, allow_malformed_items=False)
+    return _adapt_records(records)
 
 
 def adapt_traces(filename: str, payload: bytes | str) -> list[dict[str, Any]]:

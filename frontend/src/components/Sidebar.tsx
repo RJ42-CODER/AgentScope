@@ -1,11 +1,12 @@
 import { Icon } from './Icons'
 
-export type NavView = 'Overview' | 'Live Demo' | 'Traces' | 'Human QA'
+export type NavView = 'Overview' | 'Live Demo' | 'Traces' | 'Compare' | 'Human QA'
 
-const NAV_ITEMS: { title: NavView; icon: 'grid' | 'activity' | 'trace' | 'shield' }[] = [
+const NAV_ITEMS: { title: NavView; icon: 'grid' | 'activity' | 'trace' | 'focus' | 'shield' }[] = [
   { title: 'Overview', icon: 'grid' },
   { title: 'Live Demo', icon: 'activity' },
   { title: 'Traces', icon: 'trace' },
+  { title: 'Compare', icon: 'focus' },
   { title: 'Human QA', icon: 'shield' },
 ]
 

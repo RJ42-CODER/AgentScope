@@ -23,6 +23,8 @@ class CanonicalTrace(BaseModel):
     latency_ms: int | float | None = None
     tokens: dict[str, Any] | None = None
     metadata: dict[str, Any] | None = None
+    agent_version: str = "unknown"
+    case_id: str | None = None
 
 
 class VerdictPillars(BaseModel):
@@ -52,3 +54,5 @@ class EvaluationResult(BaseModel):
     reasons: list[str]
     policy_violations: list[str]
     evidence_gap: EvidenceGap
+    agent_version: str | None = None
+    case_id: str | None = None

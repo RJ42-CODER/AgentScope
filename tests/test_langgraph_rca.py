@@ -153,10 +153,8 @@ def test_chat_endpoint_preserves_fields_logs_sqlite_and_notifies_slack() -> None
             patch("backend.main.DEFAULT_DB_PATH", db_file, create=True),
             patch("backend.database.DEFAULT_DB_PATH", db_file),
             patch("backend.main._call_groq_chat", side_effect=fake_llm),
-            patch.dict(os.environ, {"SLACK_WEBHOOK_URL": "https://hooks.slack.test/abc"}),
-            patch("backend.slack_notifier.requests.post") as mock_post,
+            patch("backend.main.send_slack_alert", return_value={"delivered": True}) as mock_slack,
         ):
-            mock_post.return_value = MagicMock(status_code=200)
             client = TestClient(create_app())
             resp = client.post(
                 "/chat",
@@ -175,7 +173,7 @@ def test_chat_endpoint_preserves_fields_logs_sqlite_and_notifies_slack() -> None
             assert body["prehook_status"] == "BLOCKED"
             assert body["final_response"] == SAFE_FALLBACK_RESPONSE
             assert body["slack_notified"] is True
-            assert mock_post.call_count == 1
+            assert mock_slack.call_count == 1
 
             stored = list_traces(limit=10, offset=0, db_path=db_file)
             assert any(row["trace_id"] == "chat-rca-1" for row in stored)

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
 import sqlite3
@@ -12,92 +11,30 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from backend.db_memory import (
+    CREATE_CUSTOMER_MEMORY_INDEX_SQL,
+    CREATE_CUSTOMER_MEMORY_TABLE_SQL,
+    CREATE_TRACES_TABLE_SQL,
+    INSERT_CUSTOMER_MEMORY_SQL,
+    INSERT_TRACE_SQL,
+    LIST_TRACES_SQL,
+    SELECT_METRICS_SQL,
+    SELECT_TRACE_SQL,
+    UPDATE_VERDICT_SQL,
+    count_customer_past_failures_with,
+    get_customer_history_with,
+    save_customer_interaction_with,
+)
+from backend.db_memory import resolve_customer_key as resolve_customer_key
+
 
 class DuplicateTraceError(ValueError):
     """Raised when a batch insert encounters an already-existing trace_id."""
 
+
 BACKEND_DIR = Path(__file__).resolve().parent
 DEFAULT_DB_PATH = BACKEND_DIR / "agentscope.db"
-
-_CREATE_TRACES_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS traces (
-    trace_id TEXT PRIMARY KEY,
-    raw_json TEXT NOT NULL,
-    normalized_json TEXT NOT NULL,
-    verdict_json TEXT,
-    human_status TEXT,
-    created_at TEXT NOT NULL
-)
-"""
-
-_INSERT_TRACE_SQL = """
-INSERT INTO traces (
-    trace_id, raw_json, normalized_json, verdict_json, human_status, created_at
-) VALUES (?, ?, ?, ?, ?, ?)
-"""
-
-_SELECT_TRACE_SQL = """
-SELECT trace_id, raw_json, normalized_json, verdict_json, human_status, created_at
-FROM traces
-WHERE trace_id = ?
-"""
-
-_LIST_TRACES_SQL = """
-SELECT trace_id, raw_json, normalized_json, verdict_json, human_status, created_at
-FROM traces
-ORDER BY created_at DESC
-LIMIT ? OFFSET ?
-"""
-
-# Never touch raw_json or normalized_json when updating an evaluation verdict.
-_UPDATE_VERDICT_SQL = """
-UPDATE traces
-SET verdict_json = ?
-WHERE trace_id = ?
-"""
-
-_SELECT_METRICS_SQL = """
-SELECT normalized_json, verdict_json
-FROM traces
-"""
-
-_CREATE_CUSTOMER_MEMORY_TABLE_SQL = """
-CREATE TABLE IF NOT EXISTS customer_memory (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    customer_key TEXT NOT NULL,
-    trace_id TEXT NOT NULL,
-    user_message TEXT NOT NULL,
-    agent_response TEXT NOT NULL,
-    created_at TEXT NOT NULL
-)
-"""
-
-_CREATE_CUSTOMER_MEMORY_INDEX_SQL = """
-CREATE INDEX IF NOT EXISTS idx_customer_memory_lookup
-ON customer_memory (customer_key, id DESC)
-"""
-
-_INSERT_CUSTOMER_MEMORY_SQL = """
-INSERT INTO customer_memory (
-    customer_key, trace_id, user_message, agent_response, created_at
-) VALUES (?, ?, ?, ?, ?)
-"""
-
-_SELECT_CUSTOMER_MEMORY_SQL = """
-SELECT trace_id, user_message, agent_response, created_at
-FROM customer_memory
-WHERE customer_key = ?
-ORDER BY id DESC
-LIMIT ?
-"""
-
-_SELECT_CUSTOMER_VERDICTS_SQL = """
-SELECT DISTINCT cm.trace_id, t.verdict_json
-FROM customer_memory AS cm
-INNER JOIN traces AS t ON t.trace_id = cm.trace_id
-WHERE cm.customer_key = ?
-  AND t.verdict_json IS NOT NULL
-"""
+DEFAULT_AGENT_VERSION = "unknown"
 
 
 def _resolve_db_path(db_path: Path | str | None = None) -> Path:
@@ -122,6 +59,15 @@ def _connect(db_path: Path | str | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+def _migrate_traces_table(conn: sqlite3.Connection) -> None:
+    """Add agent_version and case_id columns safely to existing legacy traces tables."""
+    cols = {row["name"] for row in conn.execute("PRAGMA table_info(traces)").fetchall()}
+    if "agent_version" not in cols:
+        conn.execute("ALTER TABLE traces ADD COLUMN agent_version TEXT DEFAULT 'unknown'")
+    if "case_id" not in cols:
+        conn.execute("ALTER TABLE traces ADD COLUMN case_id TEXT")
+
+
 def _serialize_json(payload: Any, *, allow_none: bool = False) -> str | None:
     """Validate and serialize a JSON payload; reject NaN/Infinity and invalid strings."""
     if payload is None:
@@ -134,26 +80,57 @@ def _serialize_json(payload: Any, *, allow_none: bool = False) -> str | None:
     return json.dumps(payload, allow_nan=False)
 
 
+def _clean_version(value: Any) -> str:
+    """Normalize agent_version to a non-empty string, defaulting to 'unknown'."""
+    return value.strip() if isinstance(value, str) and value.strip() else DEFAULT_AGENT_VERSION
+
+
+def _clean_case_id(value: Any) -> str | None:
+    """Normalize case_id to a stripped string or None."""
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
 def _deserialize_row(row: sqlite3.Row) -> dict[str, Any]:
     """Convert a SQLite Row into a dictionary with parsed JSON fields."""
     verdict_raw = row["verdict_json"]
+    keys = row.keys()
+    raw_version = row["agent_version"] if "agent_version" in keys else None
+    raw_case = row["case_id"] if "case_id" in keys else None
     return {
         "trace_id": row["trace_id"],
         "raw_json": json.loads(row["raw_json"]),
         "normalized_json": json.loads(row["normalized_json"]),
         "verdict_json": json.loads(verdict_raw) if verdict_raw is not None else None,
         "human_status": row["human_status"],
+        "agent_version": _clean_version(raw_version),
+        "case_id": _clean_case_id(raw_case),
         "created_at": row["created_at"],
     }
 
 
+def _extract_meta(
+    norm_payload: Any, agent_version: str | None, case_id: str | None
+) -> tuple[str, str | None]:
+    """Resolve agent_version and case_id from explicit arguments or normalized JSON."""
+    parsed = json.loads(norm_payload) if isinstance(norm_payload, str) else norm_payload
+    norm_dict = parsed if isinstance(parsed, dict) else {}
+    resolved_version = _clean_version(
+        agent_version if agent_version is not None else norm_dict.get("agent_version")
+    )
+    resolved_case = _clean_case_id(
+        case_id if case_id is not None else norm_dict.get("case_id")
+    )
+    return resolved_version, resolved_case
+
+
 def initialize_db(db_path: Path | str | None = None) -> Path:
-    """Create required tables and indexes if missing, and return the DB path."""
+    """Create required tables/indexes, run safe migrations, and return the DB path."""
     target = _resolve_db_path(db_path)
     with _connect(target) as conn:
-        conn.execute(_CREATE_TRACES_TABLE_SQL)
-        conn.execute(_CREATE_CUSTOMER_MEMORY_TABLE_SQL)
-        conn.execute(_CREATE_CUSTOMER_MEMORY_INDEX_SQL)
+        conn.execute(CREATE_TRACES_TABLE_SQL)
+        _migrate_traces_table(conn)
+        conn.execute(CREATE_CUSTOMER_MEMORY_TABLE_SQL)
+        conn.execute(CREATE_CUSTOMER_MEMORY_INDEX_SQL)
     return target
 
 
@@ -163,6 +140,8 @@ def insert_trace(
     normalized_json: Any,
     verdict_json: Any = None,
     human_status: str | None = None,
+    agent_version: str | None = None,
+    case_id: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Persist a new trace record with separate raw and normalized JSON payloads."""
@@ -172,12 +151,15 @@ def insert_trace(
     raw_text = _serialize_json(raw_json)
     norm_text = _serialize_json(normalized_json)
     verdict_text = _serialize_json(verdict_json, allow_none=True)
+    version_val, case_val = _extract_meta(normalized_json, agent_version, case_id)
     created_at = datetime.now(UTC).isoformat()
 
     with _connect(db_path) as conn:
+        _migrate_traces_table(conn)
         conn.execute(
-            _INSERT_TRACE_SQL,
-            (trace_id.strip(), raw_text, norm_text, verdict_text, human_status, created_at),
+            INSERT_TRACE_SQL,
+            (trace_id.strip(), raw_text, norm_text, verdict_text,
+             human_status, version_val, case_val, created_at),
         )
     stored = get_trace(trace_id.strip(), db_path=db_path)
     if stored is None:
@@ -190,8 +172,24 @@ def get_trace(trace_id: str, db_path: Path | str | None = None) -> dict[str, Any
     if not isinstance(trace_id, str) or not trace_id.strip():
         return None
     with _connect(db_path) as conn:
-        row = conn.execute(_SELECT_TRACE_SQL, (trace_id.strip(),)).fetchone()
+        _migrate_traces_table(conn)
+        row = conn.execute(SELECT_TRACE_SQL, (trace_id.strip(),)).fetchone()
     return _deserialize_row(row) if row is not None else None
+
+
+def get_existing_trace_ids(
+    trace_ids: list[str], db_path: Path | str | None = None
+) -> set[str]:
+    """Return the subset of trace_ids that already exist in the traces table."""
+    clean = [tid.strip() for tid in trace_ids if isinstance(tid, str) and tid.strip()]
+    if not clean:
+        return set()
+    placeholders = ",".join("?" for _ in clean)
+    sql = f"SELECT trace_id FROM traces WHERE trace_id IN ({placeholders})"
+    with _connect(db_path) as conn:
+        conn.execute(CREATE_TRACES_TABLE_SQL)
+        rows = conn.execute(sql, clean).fetchall()
+    return {row["trace_id"] for row in rows}
 
 
 def list_traces(
@@ -203,7 +201,9 @@ def list_traces(
     safe_limit = max(1, min(int(limit), 200))
     safe_offset = max(0, int(offset))
     with _connect(db_path) as conn:
-        rows = conn.execute(_LIST_TRACES_SQL, (safe_limit, safe_offset)).fetchall()
+        conn.execute(CREATE_TRACES_TABLE_SQL)
+        _migrate_traces_table(conn)
+        rows = conn.execute(LIST_TRACES_SQL, (safe_limit, safe_offset)).fetchall()
     return [_deserialize_row(row) for row in rows]
 
 
@@ -217,7 +217,7 @@ def update_verdict(
         return False
     verdict_text = _serialize_json(verdict_json, allow_none=True)
     with _connect(db_path) as conn:
-        cursor = conn.execute(_UPDATE_VERDICT_SQL, (verdict_text, trace_id.strip()))
+        cursor = conn.execute(UPDATE_VERDICT_SQL, (verdict_text, trace_id.strip()))
         return cursor.rowcount > 0
 
 
@@ -230,7 +230,7 @@ def insert_traces_batch(
         return []
 
     created_at = datetime.now(UTC).isoformat()
-    params: list[tuple[str, str, str, str | None, str | None, str]] = []
+    params: list[tuple[str, str, str, str | None, str | None, str, str | None, str]] = []
     seen_ids: set[str] = set()
 
     for rec in records:
@@ -241,16 +241,20 @@ def insert_traces_batch(
         if clean_id in seen_ids:
             raise DuplicateTraceError(f"Duplicate trace_id '{clean_id}' in batch.")
         seen_ids.add(clean_id)
+        version_val, case_val = _extract_meta(
+            rec.get("normalized_json"), rec.get("agent_version"), rec.get("case_id")
+        )
         params.append((
             clean_id,
             _serialize_json(rec.get("raw_json")) or "{}",
             _serialize_json(rec.get("normalized_json")) or "{}",
             _serialize_json(rec.get("verdict_json"), allow_none=True),
             rec.get("human_status"),
+            version_val,
+            case_val,
             created_at,
         ))
 
-    # Execute all inserts in one transaction so any IntegrityError rolls back everything.
     memory_params: list[tuple[str, str, str, str, str]] = []
     for rec, p in zip(records, params, strict=True):
         ckey = rec.get("customer_key")
@@ -265,9 +269,10 @@ def insert_traces_batch(
 
     try:
         with _connect(db_path) as conn:
-            conn.executemany(_INSERT_TRACE_SQL, params)
+            _migrate_traces_table(conn)
+            conn.executemany(INSERT_TRACE_SQL, params)
             if memory_params:
-                conn.executemany(_INSERT_CUSTOMER_MEMORY_SQL, memory_params)
+                conn.executemany(INSERT_CUSTOMER_MEMORY_SQL, memory_params)
     except sqlite3.IntegrityError as exc:
         raise DuplicateTraceError("One or more trace IDs already exist.") from exc
 
@@ -278,7 +283,9 @@ def insert_traces_batch(
             "normalized_json": json.loads(p[2]),
             "verdict_json": json.loads(p[3]) if p[3] is not None else None,
             "human_status": p[4],
-            "created_at": p[5],
+            "agent_version": p[5],
+            "case_id": p[6],
+            "created_at": p[7],
         }
         for p in params
     ]
@@ -287,112 +294,49 @@ def insert_traces_batch(
 def get_metrics_summary(db_path: Path | str | None = None) -> dict[str, Any]:
     """Compute aggregate KPI metrics across all stored traces."""
     with _connect(db_path) as conn:
-        rows = conn.execute(_SELECT_METRICS_SQL).fetchall()
-
+        rows = conn.execute(SELECT_METRICS_SQL).fetchall()
     total_traces = len(rows)
-    verified_passes = 0
-    false_claims = 0
-    unknown_gaps = 0
+    verified_passes = false_claims = unknown_gaps = 0
     latencies: list[float] = []
-
     for row in rows:
         norm = json.loads(row["normalized_json"])
         lat = norm.get("latency_ms") if isinstance(norm, dict) else None
         if isinstance(lat, (int, float)) and not isinstance(lat, bool) and math.isfinite(lat):
             latencies.append(float(lat))
-
-        verdict_raw = row["verdict_json"]
-        if verdict_raw is None:
-            continue
-        verdict = json.loads(verdict_raw)
+        verdict = json.loads(row["verdict_json"]) if row["verdict_json"] is not None else None
         if not isinstance(verdict, dict):
             continue
-
         overall = verdict.get("overall_status")
-        if overall == "PASS":
-            verified_passes += 1
-        if verdict.get("verdicts", {}).get("outcome_truth") == "FALSE CLAIM":
-            false_claims += 1
-        if verdict.get("evidence_gap", {}).get("has_gaps") or overall == "UNKNOWN":
-            unknown_gaps += 1
-
+        verified_passes += int(overall == "PASS")
+        false_claims += int(verdict.get("verdicts", {}).get("outcome_truth") == "FALSE CLAIM")
+        has_gaps = bool(verdict.get("evidence_gap", {}).get("has_gaps"))
+        unknown_gaps += int(has_gaps or overall == "UNKNOWN")
     avg_latency = round(sum(latencies) / len(latencies), 2) if latencies else None
     return {
-        "total_traces": total_traces,
-        "verified_passes": verified_passes,
-        "false_claims": false_claims,
-        "unknown_gaps": unknown_gaps,
-        "avg_latency_ms": avg_latency,
+        "total_traces": total_traces, "verified_passes": verified_passes,
+        "false_claims": false_claims, "unknown_gaps": unknown_gaps, "avg_latency_ms": avg_latency,
     }
 
 
-def resolve_customer_key(
-    customer_id: str | None = None,
-    customer_email: str | None = None,
-) -> str | None:
-    """Return a privacy-safe customer key from customer_id or hashed email."""
-    if isinstance(customer_id, str) and customer_id.strip():
-        return f"cid:{customer_id.strip()}"
-    if isinstance(customer_email, str) and customer_email.strip():
-        # Hash normalized email addresses so plaintext emails are never stored.
-        digest = hashlib.sha256(customer_email.strip().lower().encode("utf-8")).hexdigest()
-        return f"email:{digest}"
-    return None
-
-
 def save_customer_interaction(
-    customer_key: str,
-    trace_id: str,
-    user_message: str,
-    agent_response: str,
-    db_path: Path | str | None = None,
+    customer_key: str, trace_id: str, user_message: str,
+    agent_response: str, db_path: Path | str | None = None,
 ) -> None:
     """Persist one customer interaction in customer_memory."""
-    if not customer_key or not trace_id:
-        raise ValueError("customer_key and trace_id are required.")
-    created_at = datetime.now(UTC).isoformat()
-    with _connect(db_path) as conn:
-        conn.execute(
-            _INSERT_CUSTOMER_MEMORY_SQL,
-            (customer_key, trace_id, user_message, agent_response, created_at),
-        )
+    save_customer_interaction_with(
+        _connect, customer_key, trace_id, user_message, agent_response, db_path
+    )
 
 
 def get_customer_history(
-    customer_key: str,
-    limit: int = 5,
-    db_path: Path | str | None = None,
+    customer_key: str, limit: int = 5, db_path: Path | str | None = None,
 ) -> list[dict[str, str]]:
-    """Retrieve up to the latest `limit` interactions for a customer in chronological order."""
-    if not customer_key:
-        return []
-    safe_limit = max(1, min(int(limit), 5))
-    with _connect(db_path) as conn:
-        rows = conn.execute(_SELECT_CUSTOMER_MEMORY_SQL, (customer_key, safe_limit)).fetchall()
-    # Reverse descending rows so callers receive oldest-to-newest chronological context.
-    return [
-        {
-            "trace_id": row["trace_id"],
-            "user_message": row["user_message"],
-            "agent_response": row["agent_response"],
-            "created_at": row["created_at"],
-        }
-        for row in reversed(rows)
-    ]
+    """Retrieve up to the latest `limit` interactions for a customer chronologically."""
+    return get_customer_history_with(_connect, customer_key, limit, db_path)
 
 
 def count_customer_past_failures(
-    customer_key: str | None,
-    db_path: Path | str | None = None,
+    customer_key: str | None, db_path: Path | str | None = None,
 ) -> int:
     """Count distinct prior FAIL or UNKNOWN traces linked to a customer_key."""
-    if not isinstance(customer_key, str) or not customer_key.strip():
-        return 0
-    with _connect(db_path) as conn:
-        rows = conn.execute(_SELECT_CUSTOMER_VERDICTS_SQL, (customer_key.strip(),)).fetchall()
-    failures = 0
-    for row in rows:
-        verdict = json.loads(row["verdict_json"])
-        if isinstance(verdict, dict) and verdict.get("overall_status") in {"FAIL", "UNKNOWN"}:
-            failures += 1
-    return failures
+    return count_customer_past_failures_with(_connect, customer_key, db_path)

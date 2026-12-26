@@ -2,25 +2,22 @@
 
 from __future__ import annotations
 
-import os
 import sqlite3
-import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Annotated, Any
 
-import requests
 from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, ValidationError, field_validator
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 
-from backend.adapter import GROQ_CHAT_URL, adapt_traces_with_raw
+from backend.adapter import adapt_traces_with_malformed
+from backend.alerts import send_slack_alert
 from backend.config import ALLOWED_HEADERS, ALLOWED_METHODS, get_settings
 from backend.database import (
-    DuplicateTraceError,
     count_customer_past_failures,
     get_customer_history,
     get_metrics_summary,
@@ -33,132 +30,35 @@ from backend.database import (
     save_customer_interaction,
     update_verdict,
 )
+from backend.exporter import build_assessment_export
 from backend.langgraph_pipeline import build_agentscope_graph
+from backend.main_helpers import (
+    _TRIAGE_KEYS,
+    _extract_upload,
+    prepare_ingest_batch,
+)
+from backend.main_helpers import (
+    CHAT_TIMEOUT_SECONDS as CHAT_TIMEOUT_SECONDS,
+)
+from backend.main_helpers import (
+    MAX_UPLOAD_BYTES as MAX_UPLOAD_BYTES,
+)
+from backend.main_helpers import (
+    ChatRequest as ChatRequest,
+)
+from backend.main_helpers import (
+    ReplayRequest as ReplayRequest,
+)
+from backend.main_helpers import (
+    _attach_triage as _attach_triage,
+)
+from backend.main_helpers import (
+    _call_groq_chat as _call_groq_chat,
+)
 from backend.models import CanonicalTrace, EvaluationResult
 from backend.rca import analyze_root_cause
-from backend.slack_notifier import send_slack_alert
-from engine import evaluate_trace, fence_untrusted_text
-from engine.sentiment import analyze_sentiment_and_triage
-
-MAX_UPLOAD_BYTES = 2 * 1024 * 1024
-CHAT_TIMEOUT_SECONDS = 10.0
-
-
-class ReplayRequest(BaseModel):
-    """Request payload for re-evaluating an existing stored trace."""
-
-    trace_id: str
-
-    @field_validator("trace_id")
-    @classmethod
-    def _validate_trace_id(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("trace_id must be a non-empty string.")
-        return cleaned
-
-
-class ChatRequest(BaseModel):
-    """Request payload for the live support chat endpoint."""
-
-    message: str
-    trace_id: str | None = None
-    customer_id: str | None = None
-    customer_email: str | None = None
-
-    @field_validator("message")
-    @classmethod
-    def _validate_message(cls, value: str) -> str:
-        cleaned = value.strip()
-        if not cleaned:
-            raise ValueError("message must be a non-empty string.")
-        return cleaned
-
-
-def _call_groq_chat(
-    message: str,
-    history: list[dict[str, str]],
-    tool_calls: list[dict[str, Any]] | None = None,
-) -> tuple[str, dict[str, int] | None, float, str]:
-    """Call Groq chat completions with fenced customer context and tool evidence."""
-    get_settings()
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="Live chat unavailable: GROQ_API_KEY is not configured.",
-        )
-
-    model = (
-        os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()
-        or "openai/gpt-oss-120b"
-    )
-    system_prompt = (
-        "You are an AI customer support agent. Be concise, accurate, and polite. "
-        "Use prior customer history strictly as background context, not as verified "
-        "current facts. Rely ONLY on verified tool results before claiming an order "
-        "or refund action succeeded; if a tool failed, explain clearly without "
-        "pretending the operation succeeded."
-    )
-    llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
-    if history:
-        bounded_lines = [
-            f"Turn {idx + 1}: customer={item['user_message'][:300]} | "
-            f"agent={item['agent_response'][:300]}"
-            for idx, item in enumerate(history)
-        ]
-        fenced_history = fence_untrusted_text("\n".join(bounded_lines))
-        llm_messages.append({
-            "role": "system",
-            "content": f"Recent customer history (context only):\n{fenced_history}",
-        })
-    if tool_calls:
-        tool_summary = fence_untrusted_text(str(tool_calls)[:1200])
-        llm_messages.append({
-            "role": "system",
-            "content": f"Executed tool results (verified evidence):\n{tool_summary}",
-        })
-    llm_messages.append({"role": "user", "content": fence_untrusted_text(message)})
-
-    started = time.perf_counter()
-    try:
-        resp = requests.post(
-            GROQ_CHAT_URL,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": model, "temperature": 0.2, "messages": llm_messages},
-            timeout=CHAT_TIMEOUT_SECONDS,
-        )
-    except requests.Timeout:
-        raise HTTPException(status_code=504, detail="Chat upstream timed out.") from None
-    except requests.RequestException:
-        raise HTTPException(status_code=502, detail="Chat upstream request failed.") from None
-
-    latency_ms = round((time.perf_counter() - started) * 1000, 2)
-    if resp.status_code == 429:
-        raise HTTPException(status_code=429, detail="Chat upstream rate limit exceeded.")
-    if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail="Chat upstream returned an error.")
-
-    try:
-        body = resp.json()
-        reply = str(body["choices"][0]["message"]["content"]).strip()
-        if not reply:
-            raise ValueError("Empty reply")
-        usage = body.get("usage")
-        tokens = (
-            {
-                "prompt": int(usage.get("prompt_tokens", 0)),
-                "completion": int(usage.get("completion_tokens", 0)),
-                "total": int(usage.get("total_tokens", 0)),
-            }
-            if isinstance(usage, dict)
-            else None
-        )
-        return reply, tokens, latency_ms, model
-    except (ValueError, KeyError, IndexError, TypeError):
-        raise HTTPException(
-            status_code=502, detail="Invalid response from chat upstream."
-        ) from None
+from engine import evaluate_trace
+from engine.comparator import compare_versions
 
 
 @asynccontextmanager
@@ -166,92 +66,6 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """Initialize SQLite storage on application startup."""
     initialize_db()
     yield
-
-
-_TRIAGE_KEYS: tuple[str, ...] = (
-    "sentiment",
-    "sentiment_score",
-    "priority",
-    "escalate_to_human",
-    "triage_reason",
-)
-
-
-def _attach_triage(norm_dict: dict[str, Any], past_failures: int) -> dict[str, Any]:
-    """Evaluate a canonical trace and attach deterministic sentiment/triage fields."""
-    validated = EvaluationResult(**evaluate_trace(norm_dict))
-    verdict = validated.model_dump()
-    try:
-        triage = analyze_sentiment_and_triage(
-            str(norm_dict.get("user_query") or ""),
-            validated.overall_status,
-            past_failures,
-        )
-    except Exception:
-        raise HTTPException(status_code=500, detail="Sentiment triage failed.") from None
-
-    for key in _TRIAGE_KEYS:
-        if key not in triage:
-            raise HTTPException(status_code=500, detail="Incomplete sentiment triage output.")
-        verdict[key] = triage[key]
-    rca = analyze_root_cause(
-        norm_dict.get("tool_calls"),
-        verdict,
-        user_query=str(norm_dict.get("user_query") or ""),
-    )
-    verdict.update(rca)
-    return verdict
-
-
-def _extract_ingest_customer_key(
-    raw_rec: dict[str, Any], norm_rec: dict[str, Any]
-) -> str | None:
-    """Resolve customer_key from explicit raw or metadata customer identifiers."""
-    meta = norm_rec.get("metadata") if isinstance(norm_rec.get("metadata"), dict) else {}
-    unmapped = (
-        meta.get("unmapped_fields") if isinstance(meta.get("unmapped_fields"), dict) else {}
-    )
-    cid = raw_rec.get("customer_id") or meta.get("customer_id") or unmapped.get("customer_id")
-    cemail = (
-        raw_rec.get("customer_email")
-        or meta.get("customer_email")
-        or unmapped.get("customer_email")
-    )
-    return resolve_customer_key(
-        cid if isinstance(cid, str) else None,
-        cemail if isinstance(cemail, str) else None,
-    )
-
-
-async def _extract_upload(
-    request: Request, file: UploadFile | None
-) -> tuple[str, bytes]:
-    """Extract filename and raw bytes from multipart upload or raw JSON/CSV body."""
-    if file is not None:
-        filename = (file.filename or "").strip()
-        ext = Path(filename).suffix.lower()
-        if ext not in {".json", ".csv"}:
-            raise HTTPException(
-                status_code=415,
-                detail="Unsupported file type. Only .json and .csv are accepted.",
-            )
-        raw_bytes = await file.read()
-    else:
-        content_type = request.headers.get("content-type", "").split(";")[0].strip().lower()
-        if content_type in {"application/json", "text/json"}:
-            filename = "payload.json"
-        elif content_type in {"text/csv", "application/csv"}:
-            filename = "payload.csv"
-        else:
-            raise HTTPException(
-                status_code=415,
-                detail="Unsupported Content-Type. Use multipart/form-data, JSON, or CSV.",
-            )
-        raw_bytes = await request.body()
-
-    if len(raw_bytes) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Payload exceeds 2 MB limit.")
-    return filename, raw_bytes
 
 
 def create_app() -> FastAPI:
@@ -278,71 +92,46 @@ def create_app() -> FastAPI:
         request: Request,
         file: Annotated[UploadFile | None, File()] = None,
     ) -> dict[str, Any]:
-        """Ingest JSON/CSV traces, normalize, evaluate, and persist atomically."""
+        """Ingest JSON/CSV traces with per-record duplicate and malformed accounting."""
         filename, raw_bytes = await _extract_upload(request, file)
         try:
-            pairs = adapt_traces_with_raw(filename, raw_bytes)
+            pairs, parse_malformed = adapt_traces_with_malformed(filename, raw_bytes)
         except ValueError as exc:
             msg = str(exc)
             status = 413 if "2 MB" in msg else 400
             raise HTTPException(status_code=status, detail=msg) from None
 
-        batch_rows: list[dict[str, Any]] = []
-        summary_results: list[dict[str, Any]] = []
-        for raw_rec, norm_rec in pairs:
-            existing_id = norm_rec.get("trace_id")
-            id_generated = not isinstance(existing_id, str) or not existing_id.strip()
-            trace_id = str(uuid.uuid4()) if id_generated else existing_id.strip()
-            norm_rec["trace_id"] = trace_id
+        total_received = len(pairs) + len(parse_malformed)
+        batch_rows, summary_results, duplicate_ids, malformed_details = prepare_ingest_batch(
+            pairs, parse_malformed
+        )
 
-            customer_key = _extract_ingest_customer_key(raw_rec, norm_rec)
+        if batch_rows:
             try:
-                past_failures = (
-                    count_customer_past_failures(customer_key)
-                    if customer_key is not None
-                    else 0
-                )
-            except sqlite3.Error:
-                raise HTTPException(status_code=500, detail="Database read failed.") from None
+                insert_traces_batch(batch_rows)
+            except (sqlite3.Error, ValueError):
+                raise HTTPException(
+                    status_code=500, detail="Failed to persist ingested traces."
+                ) from None
 
-            verdict = _attach_triage(norm_rec, past_failures)
-            batch_rows.append({
-                "trace_id": trace_id,
-                "raw_json": raw_rec,
-                "normalized_json": norm_rec,
-                "verdict_json": verdict,
-                "customer_key": customer_key,
-                "user_message": norm_rec.get("user_query") or "",
-                "agent_response": norm_rec.get("agent_response") or "",
-            })
-            summary_results.append({
-                "trace_id": trace_id,
-                "overall_status": verdict["overall_status"],
-                "verdicts": verdict["verdicts"],
-                "reasons": verdict["reasons"],
-                "id_generated": id_generated,
-                **{k: verdict[k] for k in _TRIAGE_KEYS},
-            })
-
-        try:
-            insert_traces_batch(batch_rows)
-        except DuplicateTraceError:
-            raise HTTPException(
-                status_code=409,
-                detail="Duplicate trace_id detected; batch rejected without partial writes.",
-            ) from None
-        except (sqlite3.Error, ValueError):
-            raise HTTPException(
-                status_code=500,
-                detail="Failed to persist ingested traces.",
-            ) from None
-
-        return {"ingested_count": len(summary_results), "results": summary_results}
+        return {
+            "total_received": total_received,
+            "ingested": len(summary_results),
+            "ingested_count": len(summary_results),
+            "duplicates": len(duplicate_ids),
+            "malformed": len(malformed_details),
+            "duplicate_ids": duplicate_ids,
+            "malformed_details": malformed_details,
+            "results": summary_results,
+        }
 
     @application.post("/evaluate")
     def evaluate(trace: CanonicalTrace) -> dict[str, Any]:
         """Evaluate one canonical trace without persisting it."""
-        result = evaluate_trace(trace.model_dump())
+        norm_dict = trace.model_dump()
+        result = evaluate_trace(norm_dict)
+        result["agent_version"] = norm_dict.get("agent_version") or "unknown"
+        result["case_id"] = norm_dict.get("case_id")
         validated = EvaluationResult(**result)
         return validated.model_dump()
 
@@ -364,6 +153,55 @@ def create_app() -> FastAPI:
             return get_metrics_summary()
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database metrics query failed.") from None
+
+    @application.get("/compare")
+    def compare_endpoint(
+        v1: Annotated[str | None, Query()] = None,
+        v2: Annotated[str | None, Query()] = None,
+    ) -> dict[str, Any]:
+        """Compare two stored agent_version cohorts across KPIs and matched cases."""
+        try:
+            # Read stored traces newest-first so latest runs represent repeated cases.
+            stored = list_traces(limit=200, offset=0)
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+        return compare_versions(stored, v1=v1, v2=v2)
+
+    @application.get("/export")
+    def export_endpoint() -> JSONResponse:
+        """Export every stored trace as a downloadable session-level assessment JSON."""
+        all_traces: list[dict[str, Any]] = []
+        offset = 0
+        page_size = 200
+        # Paginate until exhausted so exports always account for every stored session.
+        try:
+            while True:
+                batch = list_traces(limit=page_size, offset=offset)
+                all_traces.extend(batch)
+                if len(batch) < page_size:
+                    break
+                offset += page_size
+        except sqlite3.Error:
+            raise HTTPException(status_code=500, detail="Database read failed.") from None
+
+        payload = build_assessment_export(all_traces)
+        return JSONResponse(
+            content=payload,
+            headers={
+                "Content-Disposition": 'attachment; filename="agentscope_assessment_export.json"'
+            },
+        )
+
+    @application.post("/alerts/slack")
+    async def slack_alert_endpoint(request: Request) -> dict[str, Any]:
+        """Dispatch a flagged trace alert to Slack when SLACK_WEBHOOK_URL is configured."""
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Alert payload must be a JSON object.")
+        return send_slack_alert(body)
 
     @application.post("/replay")
     def replay_trace(payload: ReplayRequest) -> dict[str, Any]:
@@ -393,6 +231,8 @@ def create_app() -> FastAPI:
 
         try:
             raw_verdict = evaluate_trace(canonical.model_dump())
+            raw_verdict["agent_version"] = record.get("agent_version") or canonical.agent_version
+            raw_verdict["case_id"] = record.get("case_id") or canonical.case_id
             validated_verdict = EvaluationResult(**raw_verdict)
             new_verdict = validated_verdict.model_dump()
         except Exception:
@@ -409,6 +249,8 @@ def create_app() -> FastAPI:
         return {
             "trace_id": payload.trace_id,
             "replayed": True,
+            "agent_version": validated_verdict.agent_version,
+            "case_id": validated_verdict.case_id,
             "previous_verdict": previous_verdict,
             "new_verdict": new_verdict,
             "overall_status": validated_verdict.overall_status,
@@ -439,7 +281,13 @@ def create_app() -> FastAPI:
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database read failed.") from None
 
-        graph = build_agentscope_graph(_call_groq_chat)
+        # Adapt _call_groq_chat (2 args in main_helpers) for the 3-arg LangGraph caller.
+        def _graph_llm(
+            msg: str, hist: list[dict[str, str]], _tools: list[dict[str, Any]]
+        ) -> tuple[str, dict[str, int] | None, float, str]:
+            return _call_groq_chat(msg, hist)
+
+        graph = build_agentscope_graph(_graph_llm)
         state = graph.invoke({
             "trace_id": trace_id,
             "user_query": payload.message,
@@ -455,7 +303,16 @@ def create_app() -> FastAPI:
         latency_ms = state.get("latency_ms")
         tokens = state.get("tokens")
         model = str(state.get("model") or "input-guard")
-
+        version = (
+            payload.agent_version.strip()
+            if isinstance(payload.agent_version, str) and payload.agent_version.strip()
+            else "unknown"
+        )
+        case_id = (
+            payload.case_id.strip()
+            if isinstance(payload.case_id, str) and payload.case_id.strip()
+            else None
+        )
         canonical = CanonicalTrace(
             trace_id=trace_id,
             user_query=payload.message,
@@ -463,6 +320,8 @@ def create_app() -> FastAPI:
             tool_calls=tool_calls,
             latency_ms=latency_ms,
             tokens=tokens,
+            agent_version=version,
+            case_id=case_id,
             metadata={
                 "model": model,
                 "source": "live_chat",
@@ -495,7 +354,14 @@ def create_app() -> FastAPI:
         verdict["past_failures"] = past_failures
 
         try:
-            stored = insert_trace(trace_id, norm_dict, norm_dict, verdict_json=verdict)
+            stored = insert_trace(
+                trace_id,
+                norm_dict,
+                norm_dict,
+                verdict_json=verdict,
+                agent_version=version,
+                case_id=case_id,
+            )
             if customer_key is not None:
                 save_customer_interaction(customer_key, trace_id, payload.message, final_response)
         except sqlite3.IntegrityError:
@@ -513,10 +379,12 @@ def create_app() -> FastAPI:
                 "evidence": verdict.get("evidence") or [],
                 "timestamp": datetime.now(UTC).isoformat(),
             })
-            slack_notified = bool(alert_res.get("sent"))
+            slack_notified = bool(alert_res.get("delivered") or alert_res.get("sent"))
 
         return {
             "trace_id": trace_id,
+            "agent_version": version,
+            "case_id": case_id,
             "agent_response": final_response,
             "draft_response": draft_response,
             "final_response": final_response,
