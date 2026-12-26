@@ -8,6 +8,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -32,7 +33,10 @@ from backend.database import (
     save_customer_interaction,
     update_verdict,
 )
+from backend.langgraph_pipeline import build_agentscope_graph
 from backend.models import CanonicalTrace, EvaluationResult
+from backend.rca import analyze_root_cause
+from backend.slack_notifier import send_slack_alert
 from engine import evaluate_trace, fence_untrusted_text
 from engine.sentiment import analyze_sentiment_and_triage
 
@@ -72,9 +76,11 @@ class ChatRequest(BaseModel):
 
 
 def _call_groq_chat(
-    message: str, history: list[dict[str, str]]
+    message: str,
+    history: list[dict[str, str]],
+    tool_calls: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, int] | None, float, str]:
-    """Call Groq chat completions with fenced customer context and return reply/usage."""
+    """Call Groq chat completions with fenced customer context and tool evidence."""
     get_settings()
     api_key = os.getenv("GROQ_API_KEY", "").strip()
     if not api_key:
@@ -90,8 +96,9 @@ def _call_groq_chat(
     system_prompt = (
         "You are an AI customer support agent. Be concise, accurate, and polite. "
         "Use prior customer history strictly as background context, not as verified "
-        "current facts. Identify repeat issues or possible urgency only when supported "
-        "by the provided history; never invent facts or claim actions you did not execute."
+        "current facts. Rely ONLY on verified tool results before claiming an order "
+        "or refund action succeeded; if a tool failed, explain clearly without "
+        "pretending the operation succeeded."
     )
     llm_messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
     if history:
@@ -104,6 +111,12 @@ def _call_groq_chat(
         llm_messages.append({
             "role": "system",
             "content": f"Recent customer history (context only):\n{fenced_history}",
+        })
+    if tool_calls:
+        tool_summary = fence_untrusted_text(str(tool_calls)[:1200])
+        llm_messages.append({
+            "role": "system",
+            "content": f"Executed tool results (verified evidence):\n{tool_summary}",
         })
     llm_messages.append({"role": "user", "content": fence_untrusted_text(message)})
 
@@ -181,6 +194,12 @@ def _attach_triage(norm_dict: dict[str, Any], past_failures: int) -> dict[str, A
         if key not in triage:
             raise HTTPException(status_code=500, detail="Incomplete sentiment triage output.")
         verdict[key] = triage[key]
+    rca = analyze_root_cause(
+        norm_dict.get("tool_calls"),
+        verdict,
+        user_query=str(norm_dict.get("user_query") or ""),
+    )
+    verdict.update(rca)
     return verdict
 
 
@@ -395,9 +414,14 @@ def create_app() -> FastAPI:
             "overall_status": validated_verdict.overall_status,
         }
 
+    @application.post("/alerts/slack")
+    def slack_alert(payload: dict[str, Any]) -> dict[str, Any]:
+        """Forward a deduplicated failure alert to the configured SLACK_WEBHOOK_URL."""
+        return send_slack_alert(payload)
+
     @application.post("/chat")
     def chat(payload: ChatRequest) -> dict[str, Any]:
-        """Run live Groq support chat with bounded customer memory, evaluate, and persist."""
+        """Run the 4-node LangGraph pipeline, evaluate pre-hook, persist, and notify Slack."""
         trace_id = (
             payload.trace_id.strip()
             if isinstance(payload.trace_id, str) and payload.trace_id.strip()
@@ -415,12 +439,28 @@ def create_app() -> FastAPI:
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Database read failed.") from None
 
-        agent_response, tokens, latency_ms, model = _call_groq_chat(payload.message, history)
+        graph = build_agentscope_graph(_call_groq_chat)
+        state = graph.invoke({
+            "trace_id": trace_id,
+            "user_query": payload.message,
+            "history": history,
+        })
+
+        draft_response = str(state.get("draft_response") or "")
+        final_response = str(state.get("final_response") or draft_response)
+        tool_calls = list(state.get("tool_calls") or [])
+        prehook_status = str(state.get("prehook_status") or "ALLOWED")
+        violations = list(state.get("violations") or [])
+        vuln_type = state.get("vulnerability_type")
+        latency_ms = state.get("latency_ms")
+        tokens = state.get("tokens")
+        model = str(state.get("model") or "input-guard")
+
         canonical = CanonicalTrace(
             trace_id=trace_id,
             user_query=payload.message,
-            agent_response=agent_response,
-            tool_calls=[],
+            agent_response=final_response,
+            tool_calls=tool_calls,
             latency_ms=latency_ms,
             tokens=tokens,
             metadata={
@@ -428,23 +468,71 @@ def create_app() -> FastAPI:
                 "source": "live_chat",
                 "has_customer_memory": customer_key is not None,
                 "history_turns": len(history),
+                "past_failures": past_failures,
+                "prehook_status": prehook_status,
+                "execution_status": state.get("execution_status"),
             },
         )
         norm_dict = canonical.model_dump()
         verdict = _attach_triage(norm_dict, past_failures)
+        # Preserve graph-level pre-hook & RCA fields (e.g., PROMPT_INJECTION / PII_LEAK).
+        for field in (
+            "draft_response",
+            "prehook_status",
+            "final_response",
+            "violations",
+            "vulnerability_type",
+            "root_cause_type",
+            "root_cause",
+            "evidence",
+            "recommended_fix",
+            "severity",
+            "execution_status",
+            "reasoning_summary",
+            "selected_tools",
+        ):
+            verdict[field] = state.get(field)
+        verdict["past_failures"] = past_failures
 
         try:
             stored = insert_trace(trace_id, norm_dict, norm_dict, verdict_json=verdict)
             if customer_key is not None:
-                save_customer_interaction(customer_key, trace_id, payload.message, agent_response)
+                save_customer_interaction(customer_key, trace_id, payload.message, final_response)
         except sqlite3.IntegrityError:
             raise HTTPException(status_code=409, detail="Trace ID already exists.") from None
         except sqlite3.Error:
             raise HTTPException(status_code=500, detail="Failed to persist chat trace.") from None
 
+        slack_notified = False
+        if prehook_status == "BLOCKED" or verdict.get("overall_status") == "FAIL":
+            alert_res = send_slack_alert({
+                "trace_id": trace_id,
+                "category": verdict.get("root_cause_type") or "POLICY_VIOLATION",
+                "severity": verdict.get("severity") or "HIGH",
+                "explanation": verdict.get("root_cause") or "Blocked by pre-hook.",
+                "evidence": verdict.get("evidence") or [],
+                "timestamp": datetime.now(UTC).isoformat(),
+            })
+            slack_notified = bool(alert_res.get("sent"))
+
         return {
             "trace_id": trace_id,
-            "agent_response": agent_response,
+            "agent_response": final_response,
+            "draft_response": draft_response,
+            "final_response": final_response,
+            "prehook_status": prehook_status,
+            "violations": violations,
+            "vulnerability_type": vuln_type,
+            "root_cause_type": state.get("root_cause_type"),
+            "root_cause": state.get("root_cause"),
+            "evidence": state.get("evidence") or [],
+            "recommended_fix": state.get("recommended_fix"),
+            "severity": state.get("severity"),
+            "execution_status": state.get("execution_status"),
+            "reasoning_summary": state.get("reasoning_summary"),
+            "selected_tools": state.get("selected_tools") or [],
+            "tool_calls": tool_calls,
+            "slack_notified": slack_notified,
             "trace": stored,
             **{k: verdict[k] for k in _TRIAGE_KEYS},
         }
