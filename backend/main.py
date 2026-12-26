@@ -56,7 +56,6 @@ from backend.main_helpers import (
     _call_groq_chat as _call_groq_chat,
 )
 from backend.models import CanonicalTrace, EvaluationResult
-from backend.rca import analyze_root_cause
 from engine import evaluate_trace
 from engine.comparator import compare_versions
 
@@ -255,11 +254,6 @@ def create_app() -> FastAPI:
             "new_verdict": new_verdict,
             "overall_status": validated_verdict.overall_status,
         }
-
-    @application.post("/alerts/slack")
-    def slack_alert(payload: dict[str, Any]) -> dict[str, Any]:
-        """Forward a deduplicated failure alert to the configured SLACK_WEBHOOK_URL."""
-        return send_slack_alert(payload)
 
     @application.post("/chat")
     def chat(payload: ChatRequest) -> dict[str, Any]:
