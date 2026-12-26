@@ -6,3 +6,4 @@ PyYAML
 python-dotenv
 requests
 vaderSentiment
+langgraph
